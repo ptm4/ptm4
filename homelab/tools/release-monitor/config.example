@@ -1,0 +1,100 @@
+# release-monitor configuration. Copy to `config`, edit, then load it with
+#   set -a; . ./config; set +a; ./release-monitor
+# or as a docker/compose `env_file`, or a systemd `EnvironmentFile=`.
+# Values must not be quoted for env_file use. Blank = default.
+
+# --- Required ---------------------------------------------------------------
+
+# Page to poll: a news/blog/listing page where the announcement will appear.
+TARGET_URL=https://example.com/news
+
+# Keyword or phrase to look for. Matching is case-insensitive, ignores
+# punctuation and works on whole words, so "Some Game II" also matches the
+# slug "some-game-ii" in a link URL. Checked against the page title, the page
+# text, and every link's text / title attribute / URL path.
+SEARCH_KEYWORD=Some Game
+
+# ntfy topic to push to (1-64 chars: A-Z a-z 0-9 _ -). On a public server
+# anyone who knows the topic can read it, so make it hard to guess.
+# Don't use `homelab`: that topic is the homelab alert channel.
+NTFY_TOPIC=release-watch-change-me
+
+# --- Notifications ----------------------------------------------------------
+
+# ntfy server. Default https://ntfy.sh.
+# On noblenumbat inside gluetun's network use http://ntfy (Docker DNS on
+# yams_network); gluetun's firewall blocks the LAN address 192.168.1.6:2586.
+NTFY_SERVER=http://ntfy
+
+# Access token if the server/topic requires auth (sent as a Bearer token).
+NTFY_TOKEN=
+
+# Priority of the release notification, 1-5. Default 4 (loud).
+# (Homelab convention: 5 is reserved for Uptime Kuma host/DNS-down.)
+NTFY_PRIORITY=4
+
+# Send a low-priority "monitor started" note after the first poll, so you
+# know the topic works before the release. Default true. A 4xx from ntfy on
+# this message (bad topic/token) stops the monitor with exit code 1.
+STARTUP_NOTIFY=true
+
+# --- Polling ----------------------------------------------------------------
+
+# Go duration, minimum 30s. Default 5m. Each wait gets +/-10% jitter.
+POLL_INTERVAL=5m
+
+# true (default): the first poll records what already matches (e.g. an old
+# teaser post) as a baseline, and only something NEW triggers: a new matching
+# link, the title starting to match, or more keyword mentions in the text.
+# false: any match triggers, including one already there at startup.
+IGNORE_EXISTING=true
+
+# Open the matching post and take download links from it (default true).
+# false: take links from TARGET_URL itself.
+FOLLOW_POST=true
+
+# User-Agent for page fetches and downloads.
+# Default: Mozilla/5.0 (compatible; release-monitor/1.0.0)
+USER_AGENT=
+
+# --- Downloads --------------------------------------------------------------
+
+# Where direct downloads go. Created if missing. Default ./downloads
+OUTPUT_DIR=/downloads
+
+# Where the state file (.release-monitor-<hash>.json) lives. Default OUTPUT_DIR.
+STATE_DIR=
+
+# Download direct file links after notifying (default true). Magnet links and
+# download *pages* (file hosts, mirrors) are only reported, never fetched.
+AUTO_DOWNLOAD=true
+
+# Comma-separated suffixes that count as a direct file. Split archives
+# (.001, .r00) always count. Default:
+# .7z,.zip,.rar,.iso,.exe,.msi,.bin,.tar,.gz,.tgz,.xz,.zst,.bz2,.torrent,.dmg,.pkg,.apk,.deb,.rpm,.appimage
+DOWNLOAD_EXTENSIONS=
+
+# Download at most this many files from the post, in page order. Default 20.
+MAX_FILES=20
+
+# Skip/abort any single file bigger than this. 0 = no limit (default).
+# Units K/M/G/T are binary (200G = 200 GiB).
+MAX_DOWNLOAD_SIZE=0
+
+# Abort and retry (resuming) a download that receives no data for this long.
+# Default 2m.
+STALL_TIMEOUT=2m
+
+# --- VPN guard --------------------------------------------------------------
+
+# If set, every page fetch and download first checks that this interface
+# exists, is up and has an address. When it isn't, polls are skipped, a
+# download waits for it, and an active download is aborted (and later
+# resumed). gluetun's interface is tun0. Empty = no check.
+# This is a guard, not a kill switch: run inside the VPN's network namespace
+# (see README) so traffic cannot leave any other way.
+VPN_INTERFACE=tun0
+
+# Standard proxy variables are honoured for page fetches and downloads:
+# HTTPS_PROXY=http://gluetun:8888
+# NO_PROXY=ntfy
