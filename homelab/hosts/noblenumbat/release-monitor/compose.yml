@@ -1,0 +1,17 @@
+# release-monitor, deployed from homelab/tools/release-monitor (see README there).
+# Shares gluetun's network namespace: all traffic goes through the VPN or nowhere.
+services:
+  release-monitor:
+    image: alpine:3.20
+    container_name: release-monitor
+    network_mode: "container:gluetun"
+    user: "1000:1000"
+    env_file: ./config
+    environment:          # container paths; these override the same keys in ./config
+      OUTPUT_DIR: /downloads
+      STATE_DIR: /downloads
+    command: ["/app/release-monitor"]
+    volumes:
+      - ./release-monitor:/app/release-monitor:ro
+      - /srv/media/downloads/releases:/downloads
+    restart: on-failure:5   # exit 0 = done (stays down); exit 1/2 = retry, cap at 5

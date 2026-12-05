@@ -1,0 +1,205 @@
+name: Deploy plex host
+
+# Host baseline for plex (Dell OptiPlex 7050 Micro, bare-metal Proxmox VE 9, 192.168.1.12).
+# Written like opti-deploy.yml: every step compares the repo file with the installed one,
+# acts only on a difference, and says "unchanged" otherwise, so a second run is a no-op.
+#
+# Deliberately NOT done here:
+#   - secrets (/etc/homelab/plex-tofu.env, /etc/hl-arch-agent.env): never in the repo; only
+#     their owner and mode are enforced below.
+#   - guests: .github/workflows/plex-guests.yml (OpenTofu).
+#   - package upgrades and reboots: supervised by hand with `apt full-upgrade` (never
+#     `apt upgrade` on Proxmox). plex is not part of the homelab-autoupdate machinery.
+#   - hl-arch-agent: .github/workflows/arch-agent-deploy.yml.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "homelab/hosts/plex/host/**"
+      - "homelab/tools/automation/enforce-secret-perms.sh"
+      - ".github/workflows/plex-deploy.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: plex-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, plex]
+    timeout-minutes: 20
+    env:
+      SRC: homelab/hosts/plex/host
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner is on plex, and plex is Proxmox VE 9
+        run: |
+          set -euo pipefail
+          [ "$(hostname)" = plex ] || { echo "::error::runner is on $(hostname), not plex"; exit 1; }
+          pveversion | grep -q '^pve-manager/9\.' || { echo "::error::not Proxmox VE 9: $(pveversion | head -1)"; exit 1; }
+          echo "on plex, $(pveversion | head -1)"
+
+      - name: Preflight (LF line endings)
+        run: |
+          set -euo pipefail
+          if grep -rIl $'\r' "$SRC"; then echo "::error::the files listed above have CR line endings"; exit 1; fi
+          echo "preflight OK"
+
+      - name: Apt sources (no-subscription on, enterprise off)
+        run: |
+          set -euo pipefail
+          changed=0
+          for f in proxmox.sources pve-enterprise.sources; do
+            if sudo cmp -s "$SRC/apt/$f" "/etc/apt/sources.list.d/$f"; then
+              echo "unchanged $f"
+            else
+              sudo install -m 0644 -o root -g root "$SRC/apt/$f" "/etc/apt/sources.list.d/$f"
+              changed=1; echo "installed $f"
+            fi
+          done
+          if [ -f /etc/apt/sources.list.d/ceph.sources ] && ! grep -q '^Enabled: no' /etc/apt/sources.list.d/ceph.sources; then
+            echo "::error::ceph.sources is enabled; it points at the enterprise repo and needs a subscription"; exit 1
+          fi
+          if [ "$changed" = 1 ]; then sudo apt-get -o DPkg::Lock::Timeout=120 update -qq; fi
+          if apt-cache policy | grep -q 'enterprise\.proxmox\.com'; then echo "::error::an enterprise repo is still active"; exit 1; fi
+
+      - name: Authorized keys for ptm
+        run: |
+          set -euo pipefail
+          src="$SRC/authorized_keys"
+          n=$(grep -cvE '^[[:space:]]*(#|$)' "$src" || true)
+          if [ "$n" -lt 2 ]; then echo "::error::authorized_keys has fewer than 2 keys; refusing, that could lock everyone out"; exit 1; fi
+          if grep -vE '^[[:space:]]*(#|$)' "$src" | grep -qvE '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) [A-Za-z0-9+/=]+ [A-Za-z0-9._-]+$'; then
+            echo "::error::authorized_keys has a line that is not '<type> <key> <label>'"; exit 1
+          fi
+          if sudo cmp -s "$src" /home/ptm/.ssh/authorized_keys; then
+            echo "unchanged authorized_keys"
+          else
+            sudo install -m 0600 -o ptm -g ptm "$src" /home/ptm/.ssh/authorized_keys
+            echo "installed authorized_keys ($n keys)"
+          fi
+
+      - name: sudoers for ptm
+        run: |
+          set -euo pipefail
+          src="$SRC/sudoers.d/10-ptm"; dst=/etc/sudoers.d/10-ptm
+          if sudo cmp -s "$src" "$dst"; then echo "unchanged sudoers"; exit 0; fi
+          # validate a root-owned 0440 copy first: a broken sudoers file would take sudo away
+          # from this very runner
+          sudo install -m 0440 -o root -g root "$src" /run/10-ptm.check
+          sudo visudo -cf /run/10-ptm.check >/dev/null
+          sudo rm -f /run/10-ptm.check
+          sudo install -m 0440 -o root -g root "$src" "$dst"
+          sudo -n true
+          echo "installed sudoers"
+
+      - name: sshd drop-in (key-only login)
+        run: |
+          set -euo pipefail
+          src="$SRC/sshd_config.d/10-homelab.conf"; dst=/etc/ssh/sshd_config.d/10-homelab.conf
+          prev=/var/lib/homelab/10-homelab.conf.prev
+          if sudo cmp -s "$src" "$dst"; then echo "unchanged sshd drop-in"; exit 0; fi
+          sudo test -s /home/ptm/.ssh/authorized_keys || { echo "::error::ptm has no authorized_keys; not disabling password login"; exit 1; }
+          sudo rm -f "$prev"
+          if sudo test -e "$dst"; then sudo cp -p "$dst" "$prev"; fi
+          sudo install -m 0644 -o root -g root "$src" "$dst"
+          if ! sudo sshd -t; then
+            echo "::error::sshd rejects the new config; putting the previous state back"
+            if sudo test -e "$prev"; then sudo cp -p "$prev" "$dst"; else sudo rm -f "$dst"; fi
+            exit 1
+          fi
+          sudo systemctl reload ssh
+          systemctl is-active ssh
+          echo "installed sshd drop-in"
+
+      - name: Trust Proxmox's own CA (so tofu and curl verify https://plex.lan:8006)
+        run: |
+          set -euo pipefail
+          dst=/usr/local/share/ca-certificates/pve-root-ca.crt
+          if sudo cmp -s /etc/pve/pve-root-ca.pem "$dst"; then
+            echo "unchanged CA"
+          else
+            sudo install -m 0644 -o root -g root /etc/pve/pve-root-ca.pem "$dst"
+            sudo update-ca-certificates
+            echo "installed CA"
+          fi
+
+      - name: Storage 'local' offers snippets and import
+        run: |
+          set -euo pipefail
+          have=$(sudo pvesh get /storage/local --output-format json | jq -r '.content')
+          have_sorted=$(printf '%s\n' ${have//,/ } | sort -u | paste -sd, -)
+          want=$(printf '%s\n' ${have//,/ } snippets import | sort -u | paste -sd, -)
+          if [ "$want" = "$have_sorted" ]; then
+            echo "unchanged storage content: $have_sorted"
+          else
+            sudo pvesm set local --content "$want"
+            echo "installed storage content: $want"
+          fi
+          sudo install -d -m 0755 -o root -g root /var/lib/vz/snippets
+
+      - name: OpenTofu (pinned version, pinned checksum)
+        run: |
+          set -euo pipefail
+          . "$SRC/tofu-version.env"
+          if command -v tofu >/dev/null && tofu version | head -1 | grep -qx "OpenTofu v${TOFU_VERSION}"; then
+            echo "unchanged OpenTofu ${TOFU_VERSION}"; exit 0
+          fi
+          tmp=$(mktemp -d)
+          deb="tofu_${TOFU_VERSION}_amd64.deb"
+          curl -fsSL -o "$tmp/$deb" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/$deb"
+          echo "${TOFU_DEB_SHA256}  $tmp/$deb" | sha256sum -c -
+          sudo dpkg -i "$tmp/$deb"
+          rm -rf "$tmp"
+          tofu version | head -1 | grep -qx "OpenTofu v${TOFU_VERSION}"
+          echo "installed OpenTofu ${TOFU_VERSION}"
+
+      # The BIOS of this machine locks the CPU at 800 MHz at every power-on (most likely
+      # because it cannot identify the power adapter; measured 2026-12-05). The unit below
+      # lifts that at boot. It is a no-op whenever the BIOS is not throttling.
+      - name: CPU unlock unit (plex-cpu-unlock)
+        run: |
+          set -euo pipefail
+          python3 -m py_compile "$SRC/cpu-unlock/plex-cpu-unlock.py"
+          changed=0
+          if sudo cmp -s "$SRC/cpu-unlock/plex-cpu-unlock.py" /usr/local/sbin/plex-cpu-unlock; then
+            echo "unchanged plex-cpu-unlock"
+          else
+            sudo install -m 0755 -o root -g root "$SRC/cpu-unlock/plex-cpu-unlock.py" /usr/local/sbin/plex-cpu-unlock
+            changed=1; echo "installed plex-cpu-unlock"
+          fi
+          if sudo cmp -s "$SRC/systemd/plex-cpu-unlock.service" /etc/systemd/system/plex-cpu-unlock.service; then
+            echo "unchanged plex-cpu-unlock.service"
+          else
+            sudo install -m 0644 -o root -g root "$SRC/systemd/plex-cpu-unlock.service" /etc/systemd/system/plex-cpu-unlock.service
+            sudo systemctl daemon-reload
+            changed=1; echo "installed plex-cpu-unlock.service"
+          fi
+          sudo systemctl enable plex-cpu-unlock.service >/dev/null 2>&1
+          if [ "$changed" = 1 ] || ! systemctl is-active --quiet plex-cpu-unlock.service; then
+            sudo systemctl restart plex-cpu-unlock.service
+          fi
+          systemctl is-active plex-cpu-unlock.service
+          sudo journalctl -u plex-cpu-unlock.service -b --no-pager -o cat | tail -6
+          echo "maximum CPU frequency: $(( $(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq) / 1000 )) MHz"
+
+      - name: State directory for OpenTofu
+        run: sudo install -d -m 0700 -o ptm -g ptm /var/lib/homelab /var/lib/homelab/tofu
+
+      - name: Enforce secret file permissions
+        run: sudo bash "$GITHUB_WORKSPACE/homelab/tools/automation/enforce-secret-perms.sh" "$GITHUB_WORKSPACE/$SRC/secret-perms.conf"
+
+      - name: Verify
+        run: |
+          set -euo pipefail
+          pveversion | head -1
+          health=$(sudo zpool status -x)
+          echo "$health"
+          echo "$health" | grep -q 'all pools are healthy' || { echo "::error::a ZFS pool on plex is not healthy"; exit 1; }
+          systemctl is-active pveproxy pvedaemon pve-cluster ssh
+          curl -fsS -m 10 -o /dev/null --resolve plex.lan:8006:192.168.1.12 https://plex.lan:8006/
+          echo "Proxmox UI answers with a trusted certificate"

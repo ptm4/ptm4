@@ -1,0 +1,32 @@
+# Privileges of the role HomelabTofu (user tofu@pve, token tofu@pve!ci).
+# Read by bootstrap/day0.sh. Changing this file changes nothing on plex until Peter re-runs
+# the role step (runbook section 9, "403 from the API").
+Datastore.Allocate
+Datastore.AllocateSpace
+Datastore.AllocateTemplate
+Datastore.Audit
+Pool.Allocate
+Pool.Audit
+SDN.Audit
+SDN.Use
+Sys.AccessNetwork
+Sys.Audit
+Sys.Modify
+VM.Allocate
+VM.Audit
+VM.Backup
+VM.Clone
+VM.Config.CDROM
+VM.Config.CPU
+VM.Config.Cloudinit
+VM.Config.Disk
+VM.Config.HWType
+VM.Config.Memory
+VM.Config.Network
+VM.Config.Options
+VM.Console
+VM.GuestAgent.Audit
+VM.GuestAgent.Unrestricted
+VM.PowerMgmt
+VM.Snapshot
+VM.Snapshot.Rollback
