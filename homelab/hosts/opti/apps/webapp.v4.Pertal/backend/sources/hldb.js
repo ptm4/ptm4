@@ -42,7 +42,7 @@ function registerHldbSource(snapshots) {
     key: 'hldb:reports', group: 'hldb', label: 'collector reports',
     intervalMs: 5 * 60_000, timeoutMs: 10_000, staleAfterMs: 20 * 60_000,
     fetch: async ({ signal }) => {
-      const hosts = ['opti', 'rpi', 'noblenumbat', 'android'];
+      const hosts = ['opti', 'rpi', 'noblenumbat', 'plex', 'android'];
       const rows = await Promise.all(hosts.map(async (host) => {
         try {
           const res = await fetch(`${URL_BASE}/api/host/${host}`, {

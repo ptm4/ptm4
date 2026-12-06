@@ -38,6 +38,7 @@ DEFAULT_HOSTS = {
     "opti": "http://192.168.1.11:8787",
     "rpi": "http://192.168.1.10:8787",
     "noblenumbat": "http://192.168.1.6:8787",
+    "plex": "http://192.168.1.12:8787",
 }
 
 INTERVAL = int(os.environ.get("HL_VITALS_INTERVAL", "60"))

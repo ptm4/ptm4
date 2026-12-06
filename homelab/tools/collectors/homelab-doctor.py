@@ -57,6 +57,8 @@ SERVICES = [
     # falls back to Discord). Added 2026-11-09 after three silent multi-day outages.
     ("Jellyfin",       "http://192.168.1.6:8096/health",         None),
     ("ntfy",           "http://192.168.1.6:2586/v1/health",      None),
+    # plex, the Proxmox VE hypervisor (added 2026-12-06). By IP, like noblenumbat above.
+    ("Proxmox UI",     "https://192.168.1.12:8006/",             None),
 ]
 
 DISK_WARN_PCT = 90

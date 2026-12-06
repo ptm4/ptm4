@@ -37,6 +37,9 @@ EXPECTED_PORTS = {22, 53, 67, 80, 443, 445, 3000, 3002, 8443, 9099,
 # the dozzle-agent that replaced them there. Every entry below was confirmed against
 # `ss -ltn` on the host, not inferred from where a service used to live.
 PER_HOST_EXPECTED_PORTS = {
+    "plex": {111, 25, 85,                     # rpcbind, postfix (loopback), pvedaemon (loopback)
+             3128, 8006},                     # spiceproxy, pveproxy (Proxmox web UI + API)
+                                              # read from `ss -ltn` on plex, 2026-12-06
     "opti": {139, 3389, 3350, 5357,          # smb, xrdp, xrdp-sesman (loopback), wsdd; LLMNR 5355 off since S-4
              9090,                            # Cockpit admin UI (2026-08-02 control-hub work)
              9999,                            # Dozzle hub — moved here 2026-09-09 (Kuma went on to nn 09-10)

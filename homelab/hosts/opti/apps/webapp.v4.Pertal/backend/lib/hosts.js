@@ -26,6 +26,14 @@ const HOSTS = [
     links: { cockpit: '/console/noblenumbat/system', terminal: '/console/noblenumbat/system/terminal', jellyfin: 'http://192.168.1.6:8096', kuma: 'http://192.168.1.6:3001' },
   },
   {
+    // Hypervisor. No `console` on purpose: the Proxmox UI has its own shell and Cockpit is
+    // not installed on plex.
+    id: 'plex', label: 'plex', ip: '192.168.1.12', os: 'Proxmox VE 9',
+    role: 'Hypervisor',
+    agent: 'http://192.168.1.12:8787',
+    links: { proxmox: 'https://plex.lan:8006' },
+  },
+  {
     // No agent: an unrooted phone. Reachability is a TCP probe of its sshd.
     id: 'android', label: 'android', ip: '192.168.1.54', os: 'Android (Termux)',
     role: 'Local LLM',

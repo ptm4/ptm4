@@ -244,6 +244,29 @@ HOSTS = [
                  "2026-09-24) — both deliberately off opti for the same reason.",
     },
     {
+        "id": "plex",
+        "label": "plex",
+        "fqdn": "plex.lan",
+        "ip": "192.168.1.12",
+        "mac": "14:b3:1f:12:9b:63",
+        "zone": "servers",
+        "role": "Hypervisor (Proxmox VE)",
+        "model": "Dell OptiPlex 7050 Micro",
+        "os": "Proxmox VE 9.3 (Debian 13)",
+        "arch": "x86_64",
+        "facts": [
+            {"label": "CPU", "value": "Intel i7-7700T · 8 threads"},
+            {"label": "RAM", "value": "7.6 GiB · 1 of 2 slots (max 32)"},
+            {"label": "Root disk", "value": "256 GB NVMe (ZFS rpool, single disk)"},
+            {"label": "Guests", "value": "192.168.1.13 to .23, defined in homelab/hosts/plex/tofu"},
+        ],
+        "notes": "Bare-metal Proxmox VE, the first host built entirely from the repo. Host "
+                 "files come from plex-deploy.yml and guests from plex-guests.yml (OpenTofu); "
+                 "nothing is changed by hand or in the Proxmox UI. No automatic updates or "
+                 "reboots: it is a hypervisor. Its BIOS locks the CPU at 800 MHz at every "
+                 "power-on (adapter not identified); plex-cpu-unlock.service lifts that at boot.",
+    },
+    {
         "id": "tux",
         "label": "tux",
         "fqdn": "tux.lan",
@@ -480,6 +503,16 @@ NODES = [
       sublabel="NAS UI/monitoring · web UI :80", kind="service",
       notes="Demoted at the ZFS migration: disk/SMART monitoring and UI only. The live "
             "share is NOT in OMV's smb.conf anymore."),
+
+    # ── plex · hypervisor ────────────────────────────────────────────────────
+    N("pve-ui", "Proxmox VE", "plex", "infra", "platform",
+      sublabel="Hypervisor UI :8006", ports=["192.168.1.12:8006"],
+      url="https://plex.lan:8006/", kind="service",
+      notes="Web UI and API of the hypervisor. Guests are created by OpenTofu through this "
+            "API with the token tofu@pve!ci, never by hand."),
+    N("plex-runner", "CI runner (plex)", "plex", "infra", "control",
+      sublabel="GitHub Actions, label plex", kind="service",
+      notes="Self-hosted runner. Runs plex-deploy.yml and plex-guests.yml on plex itself."),
 
     # ── opti · control plane ─────────────────────────────────────────────────
     N("dispatcher", "Agent dispatcher", "opti", "infra", "control",
@@ -768,6 +801,8 @@ EDGES = [
     E("e-ws-github", "workstation", "github", "git push main", "ci"),
     E("e-github-rpirunner", "github", "rpi-runner", "outbound poll → job", "ci"),
     E("e-github-optirunner", "github", "opti-runner", "outbound poll → job", "ci"),
+    E("e-github-plexrunner", "github", "plex-runner", "outbound poll → job", "ci"),
+    E("e-plexrunner-pve", "plex-runner", "pve-ui", "host files (plex-deploy) and guests through the API (plex-guests, OpenTofu)", "ci"),
     E("e-rpirunner-docker", "rpi-runner", "rpi-docker", "compose pull + up -d (rpi's own 2-container stack)", "ci"),
     E("e-optirunner-docker", "opti-runner", "opti-docker", "compose pull + up -d (opti app tier)", "ci"),
     E("e-optirunner-webapp", "opti-runner", "webapp", "builds the Vite frontend and restarts the container", "ci"),
@@ -1015,6 +1050,7 @@ NETWORK = {
         {"name": "bitwarden.rpi.lan / bitwarden.rpi", "ip": "192.168.1.11"},
         {"name": "vpn.rpi.lan", "ip": "192.168.1.10", "note": "orphaned — the rpi's old WireGuard is decommissioned (the router runs WireGuard now)"},
         {"name": "opti.lan / opti", "ip": "192.168.1.11"},
+        {"name": "plex.lan / plex", "ip": "192.168.1.12"},
         {"name": "noblenumbat.lan / noblenumbat", "ip": "192.168.1.6"},
         {"name": "jellyfin.lan / jellyfin", "ip": "192.168.1.6"},
         {"name": "comics.lan / comics", "ip": "192.168.1.6"},
@@ -1030,6 +1066,7 @@ NETWORK = {
         {"host": "noblenumbat", "ip": "192.168.1.6", "mac": "14:f6:d8:ea:e3:22"},
         {"host": "rpi", "ip": "192.168.1.10", "mac": "e4:5f:01:89:b6:4d"},
         {"host": "opti", "ip": "192.168.1.11", "mac": "34:17:eb:d1:eb:f8"},
+        {"host": "plex", "ip": "192.168.1.12", "mac": "14:b3:1f:12:9b:63"},
     ],
     "notes": [
         "The one inbound path into this LAN is the router's own WireGuard server (UDP "
@@ -1172,7 +1209,7 @@ OBSERVATIONS = [
 ZONES = [
     {"id": "wan", "label": "Off-LAN", "description": "Outside the perimeter."},
     {"id": "edge", "label": "Edge", "description": "The gateway between the LAN and the WAN."},
-    {"id": "servers", "label": "Servers", "description": "The three always-on hosts."},
+    {"id": "servers", "label": "Servers", "description": "The always-on hosts."},
     {"id": "clients", "label": "Clients", "description": "What consumes the homelab."},
 ]
 

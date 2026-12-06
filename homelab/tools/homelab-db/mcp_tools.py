@@ -278,7 +278,7 @@ def hl_status(conn, args):
 def hl_host(conn, args):
     host = (args.get("host") or "").strip()
     if not host:
-        raise ToolError("host is required (opti, rpi, noblenumbat, android)")
+        raise ToolError("host is required (opti, rpi, noblenumbat, plex, android)")
 
     curated = conn.execute("SELECT * FROM hosts WHERE host = ?", (host,)).fetchone()
     if curated is None:
@@ -558,11 +558,11 @@ TOOLS = [
             "written by a human), its latest report from each collector, the containers "
             "currently running on it, the architecture nodes assigned to it, what changed "
             "there in the last week, and its open findings. Hosts: opti, rpi, "
-            "noblenumbat, android."
+            "noblenumbat, plex, android."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"host": {"type": "string", "description": "opti | rpi | noblenumbat | android"}},
+            "properties": {"host": {"type": "string", "description": "opti | rpi | noblenumbat | plex | android"}},
             "required": ["host"], "additionalProperties": False,
         },
         "handler": hl_host,
