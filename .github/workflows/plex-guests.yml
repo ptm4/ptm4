@@ -117,11 +117,34 @@ jobs:
             echo "destroy allowed for deployment $DEPLOYMENT by manual input"
           fi
           set -a; . /etc/homelab/plex-tofu.env; set +a
+          # A push that adds a VM usually adds its DNS name too, and that restarts Pi-hole
+          # (rpi-deploy) at the very moment this job runs. plex resolves through Pi-hole, so
+          # for a few seconds no download works (seen 2026-12-06: the Ubuntu image download
+          # failed with "unable to resolve host"). So: wait until names resolve before
+          # starting, and if a deployment fails with a plain error, wait again and try it
+          # ONCE more. run.sh plans from the current state every time, so a second try is
+          # safe; a refusal (code 3, the plan deletes something) is never retried.
+          wait_dns() {
+            for i in $(seq 1 60); do
+              if getent hosts github.com >/dev/null 2>&1 && getent hosts registry.opentofu.org >/dev/null 2>&1; then return 0; fi
+              sleep 2
+            done
+            echo "::warning::names still do not resolve after 2 minutes (is Pi-hole on rpi up?)"
+            return 0
+          }
+          wait_dns
           fail=0
           for n in $TARGETS; do
             echo "::group::deployment $n"
             rc=0
             bash "$TF/run.sh" apply "$n" plex || rc=$?
+            if [ "$rc" = 1 ]; then
+              echo "::warning::deployment $n failed. Waiting 20 seconds and for DNS, then trying it once more."
+              sleep 20
+              wait_dns
+              rc=0
+              bash "$TF/run.sh" apply "$n" plex || rc=$?
+            fi
             echo "::endgroup::"
             if [ "$rc" != 0 ]; then
               fail=1
