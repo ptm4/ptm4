@@ -81,6 +81,16 @@ fi
 pveum acl modify / --users tofu@pve --roles HomelabTofu
 echo "ok role"
 
+# -- Peter's own admin login for the Proxmox UI and API -------------------------
+# ptm@pam = the Linux user ptm, with the Administrator role on everything. The password
+# is the Linux password of ptm, which only Peter sets (sudo passwd ptm); none is set here.
+stage=admin
+if ! pveum user list --output-format json | jq -e '.[] | select(.userid == "ptm@pam")' >/dev/null; then
+  pveum user add ptm@pam --comment "Peter, full administrator (managed from the homelab repo)"
+fi
+pveum acl modify / --users ptm@pam --roles Administrator
+echo "ok admin"
+
 # -- API token and state passphrase (written to a file, never printed) ---------
 stage=token
 envf=/etc/homelab/plex-tofu.env

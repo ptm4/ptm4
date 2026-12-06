@@ -58,3 +58,21 @@ jobs:
           dig +short +time=3 +tries=2 google.com @127.0.0.1 | grep -qE '^[0-9]+\.' \
             || { echo "Pi-hole is up but not resolving"; docker logs pihole --tail 30; exit 1; }
           echo "DNS OK"
+
+      - name: Verify every local DNS record resolves
+        # The records live in FTLCONF_dns_hosts in the compose file (as code since 2026-12).
+        # A malformed block would leave Pi-hole "healthy" while webapp.lan, bitwarden.rpi.lan
+        # and the rest stop resolving, so ask Pi-hole for each one.
+        run: |
+          set -euo pipefail
+          compose="$GITHUB_WORKSPACE/homelab/hosts/rpi/docker-compose.yml"
+          records=$(awk '/FTLCONF_dns_hosts:/{f=1;next} f&&/^ +[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ +[^ ]+$/{print $1,$2;next} f{exit}' "$compose")
+          count=$(printf '%s\n' "$records" | grep -c . || true)
+          if [ "$count" -lt 20 ]; then echo "::error::only $count local DNS records found in the compose file (expected 25 or more)"; exit 1; fi
+          fail=0
+          while read -r ip name; do
+            got=$(dig +short +time=3 +tries=2 "$name" @127.0.0.1 | head -1)
+            if [ "$got" != "$ip" ]; then echo "::error::$name resolves to '${got:-nothing}', expected $ip"; fail=1; fi
+          done <<< "$records"
+          if [ "$fail" = 0 ]; then echo "all $count local DNS records resolve"; fi
+          exit "$fail"

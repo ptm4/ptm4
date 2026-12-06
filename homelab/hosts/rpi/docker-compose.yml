@@ -34,6 +34,40 @@ services:
       TZ: "America/New_York"
       FTLCONF_webserver_api_password: ${PIHOLE_WEB_PASSWORD}
       FTLCONF_dns_upstreams: "192.168.1.1;1.1.1.1"
+      # Local DNS records, as code since 2026-12 (they used to live only in the pihole_data
+      # volume). One "IP name" per line. Because this is set from the environment, the
+      # Pi-hole UI shows these records read-only: edit them HERE and push. rpi-deploy.yml
+      # resolves every line after the deploy and fails if one does not answer.
+      # WARNING: if this variable is ever removed, Pi-hole resets the list to EMPTY, not to
+      # the old values. Never delete the block; change lines inside it.
+      FTLCONF_dns_hosts: |-
+        192.168.1.11 bitwarden.lan
+        192.168.1.11 bitwarden
+        192.168.1.11 bitwarden.rpi.lan
+        192.168.1.11 bitwarden.rpi
+        192.168.1.11 webapp.lan
+        192.168.1.11 webapp
+        192.168.1.11 webapp.rpi.lan
+        192.168.1.11 webapp.rpi
+        192.168.1.10 vpn.rpi.lan
+        192.168.1.3 ptm.lan
+        192.168.1.4 twah.lan
+        192.168.1.5 ptmshc.lan
+        192.168.1.6 noblenumbat.lan
+        192.168.1.6 noblenumbat
+        192.168.1.10 rpi.lan
+        192.168.1.10 rpi
+        192.168.1.11 opti.lan
+        192.168.1.11 opti
+        192.168.1.3 tux.lan
+        192.168.1.6 jellyfin.lan
+        192.168.1.6 jellyfin
+        192.168.1.6 comics.lan
+        192.168.1.6 comics
+        192.168.1.54 android
+        192.168.1.54 android.lan
+        192.168.1.12 plex.lan
+        192.168.1.12 plex
     volumes:
       - pihole_data:/etc/pihole
       - dnsmasq_data:/etc/dnsmasq.d
