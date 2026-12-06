@@ -15,6 +15,7 @@ LAN `192.168.1.0/24`, gateway `.1` = TP-Link Archer router, which is also the **
 |---|---|---|---|
 | `tux` / `ptm` | .3 | CachyOS / Windows 11 | **You are here.** One workstation, dual-booted (`hostname` tells you which side). The repo lives on the Windows side. Only service: the read-only **asset server** `:8767` on ptm (`E:\Assets`, answers opti only; `homelab/hosts/ptm/asset-server`), behind Pertal's Asset Library page, which shows "offline" when this PC is off or in Linux. Nothing else depends on it. |
 | `opti` | .11 | Debian 12 | **Storage + control plane + app tier.** ZFS pool `red` (single 4 TB WD Red Plus) exported as Samba `\\opti\red` = `/srv/red/fs`; share config is `/etc/homelab/samba-red.conf` (source: `homelab/hosts/opti/samba/samba-red.conf`), NOT OMV's smb.conf. OMV is UI/monitoring only. **`red` has no second copy** (the attic cold copy was retired). Agent dispatcher `:9099`, **homelab-db `:9100`** (index + MCP), x86 CI runner, xrdp `:3389`. App tier in `/srv/docker/compose`: dashboard **`webapp.lan:8443`** (v3.Fable), **Pertal** (v4) side by side at `webapp.lan:8444`, Vaultwarden `bitwarden.rpi.lan:443`, notes `:3002`, Dozzle `:9999`, the `discord-*` bots, hltv-api. 31 GB RAM. |
+| `plex` | .12 | Proxmox VE 9 | **Hypervisor.** Dell OptiPlex 7050 Micro (i7-7700T, 8 GB, one 256 GB NVMe), bare metal, built entirely from the repo. Host files: `homelab/hosts/plex/host/` via `plex-deploy.yml`. Guests (`.13` to `.23`): `homelab/hosts/plex/tofu/` via `plex-guests.yml` (OpenTofu). UI `https://plex.lan:8006` (`root` or `ptm`, realm Linux PAM). Own CI runner (label `plex`). No automatic updates or reboots. Its BIOS locks the CPU at 800 MHz at every power-on; `plex-cpu-unlock.service` lifts that at boot. Not `opti`. |
 | `rpi` | .10 | Ubuntu 24.04 (RPi 4) | **DNS only — a network appliance.** Pi-hole is the LAN's only DNS (no DHCP); Dozzle agent `:7007`; ARM64 CI runner. **2 containers, and it stays that way**: runbook 10 has the four-part test before adding anything. Boots from a USB SSD. |
 | `noblenumbat` | .6 | Ubuntu 24.04 | **Media.** Jellyfin `:8096`, Kavita `:5000`, *arr stack, qBittorrent/SABnzbd/Prowlarr behind Gluetun VPN, Portainer `:9000`. **Uptime Kuma `:3001`** and **ntfy `:2586`** (phone push) live here so they watch opti from outside. YAMS compose at `/opt/yams/`. |
 | `android` | .54 | Termux | Galaxy S10. llama.cpp `:8080` (local LLM). **Intermittent, often offline.** |
@@ -36,7 +37,7 @@ reallocated jumps by 20+ at once, or SMART overall-health fails. Trend and thres
 
 ## SSH
 
-For shell access to `opti`, `rpi`, `noblenumbat` or `android`, use the **`homelab-ssh`** skill
+For shell access to `opti`, `rpi`, `noblenumbat`, `plex` or `android`, use the **`homelab-ssh`** skill
 (this is the only rule saying so). Use the alias, `ssh opti '<cmd>'`, with no `-i`/`-p`:
 `~/.ssh/config` on both boots carries user, port and key. To check an alias, run
 `ssh -G <alias> | grep -iE '^(hostname|port|user|identityfile) '`. Never assume one host's key
@@ -45,7 +46,7 @@ works on another.
 Two key regimes; don't mix them:
 
 1. **Interactive (you, from the workstation).**
-   - **tux:** `~/.ssh/homelab` for all four aliases. android is **port 8022, user `u0_a204`**.
+   - **tux:** `~/.ssh/homelab` for all five aliases (`plex` logs in as `ptm`; SSH there is key-only). android is **port 8022, user `u0_a204`**.
      `~/.claude/opti_key` also reaches `ptm@192.168.1.11`.
    - **ptm:** `~/.ssh/optiplex_omv`, `~/.ssh/rpi`, `~/.ssh/noblenumbat`. **No android alias or
      key on this side.**
@@ -86,6 +87,10 @@ The `PreToolUse` guard (`../harness/README.md`) enforces the ones marked; the re
 - **`git commit`, `--amend`, `push` or `reset --hard`** *(guard denies)*: Peter commits his own
   work. Make the change and say what needs committing. Sole exception: the `doc-builder` agent's
   `docs: auto-update` commit after one of his commits.
+- **Change plex by hand**: no `qm`, `pct`, `pvesh`, `pvesm`, `pveum` writes over SSH and no
+  config changes in the Proxmox UI. Host files go through `homelab/hosts/plex/host/`, guests
+  through `homelab/hosts/plex/tofu/`. Never run `apt upgrade` on plex (Proxmox needs
+  `apt full-upgrade`, supervised).
 - **Enable DHCP in Pi-hole** *(guard only reminds, does not block)*: the router is the DHCP
   server; two DHCP servers race and present as "all the servers are down".
 

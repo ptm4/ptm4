@@ -206,6 +206,20 @@ jobs:
             echo "installed Administrator role for ptm@pam"
           fi
 
+      # hl-arch-agent is installed by arch-agent-deploy.yml, which restarts it but never
+      # enables it (on the older hosts that was done once by hand). Enable it here so it
+      # survives a reboot. A no-op until the agent has been installed.
+      - name: hl-arch-agent starts at boot
+        run: |
+          set -euo pipefail
+          if [ ! -f /etc/systemd/system/hl-arch-agent.service ]; then echo "agent not installed yet"; exit 0; fi
+          if [ "$(systemctl is-enabled hl-arch-agent 2>/dev/null || true)" = enabled ]; then
+            echo "unchanged hl-arch-agent enabled"
+          else
+            sudo systemctl enable hl-arch-agent >/dev/null 2>&1
+            echo "installed hl-arch-agent enabled"
+          fi
+
       - name: State directory for OpenTofu
         run: sudo install -d -m 0700 -o ptm -g ptm /var/lib/homelab /var/lib/homelab/tofu
 

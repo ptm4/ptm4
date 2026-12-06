@@ -50,6 +50,24 @@ Storage, control plane and (since 2026-09-10) the app tier. Debian 12, Intel i5-
 - SSH: `ssh opti` (user `ptm`; key `~/.ssh/homelab` on tux, `~/.ssh/optiplex_omv` on ptm). Also
   reachable with `~/.claude/opti_key` from tux.
 
+### plex — 192.168.1.12
+Hypervisor. Dell OptiPlex 7050 Micro (i7-7700T, 8 GB in one of two SODIMM slots, max 32 GB, one
+256 GB NVMe), bare-metal **Proxmox VE 9** (Debian 13), ZFS root (`rpool`, single disk). The first
+host built entirely from the repo (installed 2026-12-05).
+- Web UI and API on `:8006` (`https://plex.lan:8006`; `root` or `ptm`, realm Linux PAM). Looking
+  is fine, changing anything there is a bug.
+- Host files from `homelab/hosts/plex/host/` (`plex-deploy.yml`); guests from
+  `homelab/hosts/plex/tofu/` (`plex-guests.yml`, OpenTofu with the token `tofu@pve!ci`).
+- Guests use `192.168.1.13` to `.23`, VMID = 100 + last octet.
+- Self-hosted CI runner, label `plex` (`/home/ptm/actions-runner`). hl-arch-agent on `:8787`.
+- **CPU lock:** the BIOS (even 1.27.0) pins the CPU at 800 MHz at every power-on, most likely
+  because it cannot identify the power adapter. `plex-cpu-unlock.service` re-enables Turbo at
+  boot (3.3 to 3.6 GHz, burst power capped at 45 W). If plex ever feels slow, check
+  `systemctl status plex-cpu-unlock` first.
+- No homelab-autoupdate, no auto-reboot. Updates: supervised `apt full-upgrade`, never
+  `apt upgrade`.
+- SSH: `ssh plex` (user `ptm`, key `~/.ssh/homelab` on tux; key-only, passwordless sudo).
+
 ### rpi — 192.168.1.10
 **DNS only — a network appliance** since the 2026-09-09 rebuild. Ubuntu 24.04 on a Raspberry Pi 4,
 3.7 GiB RAM, booting from a **USB SSD** (the SD card died 2026-09-08).

@@ -1,13 +1,13 @@
 {
   "host": "tux",
-  "generated_at": "2026-08-22T00:30:04Z",
+  "generated_at": "2026-12-06T04:37:34Z",
   "generated_by": "homelab/agentic/probe.py",
   "workspace": {
-    "repo_root": "/home/ptm/opti/ptm/repo/ptm4",
-    "repo_root_realpath": "/home/ptm/opti/ptm/repo/ptm4",
+    "repo_root": "/run/media/ptm/Storage/REPO/ptm4",
+    "repo_root_realpath": "/run/media/ptm/Storage/REPO/ptm4",
     "basename_ok": true,
-    "git_remote": "git@github.com:ptm4/ptm4.git",
-    "git_remote_ok": false,
+    "git_remote": "https://github.com/ptm4/ptm4.git",
+    "git_remote_ok": true,
     "agentic_dir_present": true
   },
   "tools": [
@@ -15,7 +15,7 @@
       "key": "claude",
       "name": "Claude Code",
       "installed": true,
-      "version": "2.1.220",
+      "version": null,
       "path": "/home/ptm/.local/bin/claude",
       "extra": {},
       "wireable": true,
@@ -30,7 +30,7 @@
           "id": "claude_skills",
           "label": ".claude/skills registers all agentic skills",
           "status": "pass",
-          "detail": "6/6 discoverable"
+          "detail": "7/7 discoverable"
         },
         {
           "id": "claude_rules",

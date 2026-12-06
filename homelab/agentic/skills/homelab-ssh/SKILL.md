@@ -18,6 +18,7 @@ re-check it if a name or role doesn't match what's below:
 | Alias | Role |
 |---|---|
 | `opti` | Storage/NAS (ZFS pool `red` → Samba `\\opti\red`; OMV UI-only), CI runner, control plane, and (since 2026-09-10) the app tier — dashboard, vault, notes, bots |
+| `plex` | Hypervisor (Proxmox VE). Read-only commands only: every change goes through the repo (`homelab/hosts/plex/`) |
 | `rpi` | DNS only (Pi-hole) — a network appliance; DHCP is the router's |
 | `noblenumbat` | Media stack (Jellyfin/*arr apps) — the repo clone there was deleted 2026-07-22 |
 | `android` | Phone (Termux), SSH on a **non-default port** — check the runbook for the current port and connect string, it changes across reboots |

@@ -59,6 +59,9 @@ HOSTS = [
      "role": "Storage (ZFS pool red -> Samba \\\\opti\\red; OMV UI-only; no second copy since the cold copy was retired 2026-09-24), "
              "control plane (agent dispatcher :9099, homelab-db :9100), x86 CI runner, and since 2026-09-10 the app tier "
              "(dashboard webapp.lan, Vaultwarden, notes, Dozzle, Discord bots, hltv-api)"},
+    {"alias": "plex", "ip": "192.168.1.12",
+     "role": "Hypervisor: bare-metal Proxmox VE 9 (UI :8006). Built from the repo: host files via "
+             "plex-deploy.yml, guests (.13 to .23) via plex-guests.yml (OpenTofu); own CI runner"},
     {"alias": "rpi", "ip": "192.168.1.10",
      "role": "DNS only: Pi-hole (DHCP is the router's since Sept 2026), Dozzle agent, ARM64 CI runner"},
     {"alias": "noblenumbat", "ip": "192.168.1.6",
