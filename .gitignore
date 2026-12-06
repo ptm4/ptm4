@@ -85,3 +85,11 @@ homelab/agentic/generated/
 homelab/DND.vbeta/tools/pilot-scratch/
 homelab/DND.vbeta
 E:\Unity\Projects\Dungine
+
+# -- OpenTofu (homelab/hosts/plex/tofu) -- state and plans never belong in git; the
+# provider lock file (.terraform.lock.hcl) DOES and is not listed here.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+plan.bin

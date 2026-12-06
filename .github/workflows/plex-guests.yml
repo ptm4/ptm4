@@ -1,0 +1,111 @@
+name: Deploy plex guests
+
+# Guests on plex as code: OpenTofu + the bpg/proxmox provider, run on plex itself against its
+# own API with the token tofu@pve!ci (/etc/homelab/plex-tofu.env, never in the repo).
+#
+# Safety rule (runbook decision 11): a plan that only adds or changes is applied on push.
+# A plan that deletes or replaces ANYTHING is refused. To apply it, run this workflow by hand
+# (Actions, "Deploy plex guests", Run workflow) and type DESTROY into the input.
+#
+# Cloud-init user-data files are copied to /var/lib/vz/snippets by this workflow, so the
+# provider needs no SSH access.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "homelab/hosts/plex/tofu/**"
+      - ".github/workflows/plex-guests.yml"
+  workflow_dispatch:
+    inputs:
+      allow_destroy:
+        description: "Type DESTROY to apply a plan that deletes or replaces something"
+        required: false
+        default: ""
+
+concurrency:
+  group: plex-guests
+  cancel-in-progress: false
+
+jobs:
+  tofu:
+    runs-on: [self-hosted, plex]
+    timeout-minutes: 45
+    env:
+      DIR: homelab/hosts/plex/tofu
+      PLAN: /var/lib/homelab/tofu/plan.bin
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      TF_PLUGIN_CACHE_DIR: /var/lib/homelab/tofu/plugin-cache
+      ALLOW_DESTROY: ${{ github.event.inputs.allow_destroy }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner is on plex
+        run: |
+          [ "$(hostname)" = plex ] || { echo "::error::runner is on $(hostname), not plex"; exit 1; }
+
+      - name: Install cloud-init snippets
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in "$DIR"/cloud-init/*.yaml; do
+            head -1 "$f" | grep -qx '#cloud-config' || { echo "::error::$f does not start with #cloud-config"; exit 1; }
+            if grep -q $'\r' "$f"; then echo "::error::$f has CR line endings"; exit 1; fi
+            if grep -q 'FILL_IN' "$f"; then echo "::error::$f still contains FILL_IN"; exit 1; fi
+            sudo install -m 0644 -o root -g root "$f" "/var/lib/vz/snippets/$(basename "$f")"
+          done
+          ls -1 /var/lib/vz/snippets/
+
+      - name: Plan
+        id: plan
+        working-directory: ${{ env.DIR }}
+        run: |
+          set -euo pipefail
+          if grep -rq 'FILL_IN' --include='*.tf' .; then echo "::error::a .tf file still contains FILL_IN"; exit 1; fi
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          set -a; . /etc/homelab/plex-tofu.env; set +a
+          tofu init -input=false -lockfile=readonly
+          tofu validate
+          rc=0
+          tofu plan -input=false -lock-timeout=120s -out="$PLAN" -detailed-exitcode || rc=$?
+          if [ "$rc" = 1 ]; then echo "::error::tofu plan failed"; exit 1; fi
+          if [ "$rc" = 0 ]; then
+            echo "No changes."
+            echo "changes=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          destroys=$(tofu show -json "$PLAN" | jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length')
+          {
+            echo '### plex guests: plan'
+            echo '```'
+            tofu show -no-color "$PLAN" | tail -n 80
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "changes=yes" >> "$GITHUB_OUTPUT"
+          echo "destroys=$destroys" >> "$GITHUB_OUTPUT"
+          echo "The plan has changes. Resources it deletes or replaces: $destroys"
+
+      - name: Refuse a destructive plan unless it was asked for
+        if: steps.plan.outputs.changes == 'yes' && steps.plan.outputs.destroys != '0'
+        run: |
+          if [ "$ALLOW_DESTROY" = "DESTROY" ]; then
+            echo "Destroy allowed by the manual input."
+            exit 0
+          fi
+          echo "::error::This plan deletes or replaces ${{ steps.plan.outputs.destroys }} resource(s). Nothing was applied. To apply it on purpose: Actions, Deploy plex guests, Run workflow, type DESTROY."
+          exit 1
+
+      - name: Apply
+        if: steps.plan.outputs.changes == 'yes'
+        working-directory: ${{ env.DIR }}
+        run: |
+          set -euo pipefail
+          set -a; . /etc/homelab/plex-tofu.env; set +a
+          tofu apply -input=false -lock-timeout=120s "$PLAN"
+
+      - name: Remove the plan file
+        if: always()
+        run: rm -f "$PLAN"

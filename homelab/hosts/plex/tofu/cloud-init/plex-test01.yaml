@@ -1,0 +1,21 @@
+#cloud-config
+hostname: plex-test01
+fqdn: plex-test01.lan
+manage_etc_hosts: true
+timezone: America/New_York
+ssh_pwauth: false
+users:
+  - name: ptm
+    gecos: homelab admin
+    groups: [sudo, adm, systemd-journal]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEGklwZ4PUEayyjDBHC/EQxlg5mPNbKNXgglex6s3yYp tux-workstation
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ123nEFXqHsVs5ndW4kAehc8/p3cTEXXt38cb3+pDbN opti-hl-agents
+package_update: true
+packages:
+  - qemu-guest-agent
+runcmd:
+  - systemctl enable --now qemu-guest-agent
