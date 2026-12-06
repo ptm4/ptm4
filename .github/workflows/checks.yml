@@ -119,8 +119,13 @@ jobs:
           tofu_version: 1.13.11
           tofu_wrapper: false
 
+      - name: VM addresses are unique across all hosts
+        # Every VM folder on every hypervisor draws from 192.168.1.200 to .253. Fails on a
+        # duplicate or an address outside that block, and prints the next free one.
+        run: bash homelab/terraform/addresses.sh check
+
       - name: plex deployments validate
-        # Every folder under homelab/terraform/deployments (except those starting with "_")
+        # Every folder under homelab/hosts/<host>/deployments (except those starting with "_")
         # is checked the same way the deploy does it: naming conventions, then
         # `tofu validate`. Catches a typo before the push reaches the plex runner. Needs no
         # LAN and no credentials. The passphrase below is a dummy so the encryption block
@@ -129,11 +134,12 @@ jobs:
           TF_VAR_state_passphrase: "ci-validate-only-not-a-secret-000000"
         run: |
           set -euo pipefail
-          for d in homelab/terraform/deployments/*/; do
+          for d in homelab/hosts/*/deployments/*/; do
             n=$(basename "$d")
+            h=$(basename "$(dirname "$(dirname "$d")")")
             case "$n" in _*) continue ;; esac
-            echo "--- $n"
-            bash homelab/terraform/run.sh validate "$n"
+            echo "--- $h / $n"
+            bash homelab/terraform/run.sh validate "$n" "$h"
           done
 
       - name: Workflows reference no pre-restructure paths

@@ -1,0 +1,8 @@
+# Addresses in the VM block (192.168.1.200 to .253) that are taken or held by something
+# that has NO folder under homelab/hosts/<host>/deployments/. VMs with a folder are found
+# automatically and must not be listed here.
+#
+# One per line:   <last number>  <host>  <name>   # why
+# Example:        240  plex  windows-lab   # built by hand from an ISO
+#
+# Read by homelab/terraform/addresses.sh.

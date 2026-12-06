@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- pacbot: a round steel robot head with two chomping yellow eyes. Drawn for this project. -->
+  <defs>
+    <radialGradient id="shell" cx="38%" cy="30%" r="80%">
+      <stop offset="0" stop-color="#5b606b"/>
+      <stop offset="0.45" stop-color="#2b2e35"/>
+      <stop offset="1" stop-color="#101114"/>
+    </radialGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c9ced6"/>
+      <stop offset="1" stop-color="#6d737d"/>
+    </linearGradient>
+    <radialGradient id="eye" cx="40%" cy="35%" r="75%">
+      <stop offset="0" stop-color="#fff3a6"/>
+      <stop offset="0.55" stop-color="#ffd23a"/>
+      <stop offset="1" stop-color="#f2a900"/>
+    </radialGradient>
+    <radialGradient id="lamp" cx="40%" cy="35%" r="70%">
+      <stop offset="0" stop-color="#ffd0cc"/>
+      <stop offset="1" stop-color="#e2362f"/>
+    </radialGradient>
+  </defs>
+
+  <!-- antenna with a red lamp -->
+  <rect x="61" y="13" width="6" height="14" rx="2" fill="url(#steel)"/>
+  <circle cx="64" cy="11" r="8" fill="url(#lamp)" stroke="#7d1f1b" stroke-width="1.5"/>
+
+  <!-- ear bolts -->
+  <rect x="3" y="58" width="15" height="28" rx="5" fill="url(#steel)" stroke="#3a3d44" stroke-width="1.5"/>
+  <rect x="110" y="58" width="15" height="28" rx="5" fill="url(#steel)" stroke="#3a3d44" stroke-width="1.5"/>
+
+  <!-- head -->
+  <circle cx="64" cy="72" r="51" fill="url(#shell)" stroke="#9aa0ab" stroke-width="3"/>
+  <!-- riveted seam -->
+  <path d="M15.5 84 Q64 99 112.5 84" fill="none" stroke="#000000" stroke-opacity="0.45" stroke-width="2"/>
+  <g fill="#9aa0ab" fill-opacity="0.75">
+    <circle cx="26" cy="91.5" r="1.8"/><circle cx="45" cy="96.3" r="1.8"/>
+    <circle cx="83" cy="96.3" r="1.8"/><circle cx="102" cy="91.5" r="1.8"/>
+  </g>
+  <!-- shine -->
+  <ellipse cx="44" cy="42" rx="20" ry="9" transform="rotate(-28 44 42)" fill="#ffffff" fill-opacity="0.16"/>
+
+  <!-- eyes: two yellow chompers facing each other -->
+  <circle cx="43" cy="66" r="17" fill="#000000" fill-opacity="0.55"/>
+  <circle cx="85" cy="66" r="17" fill="#000000" fill-opacity="0.55"/>
+  <path d="M43 66 L55.1 59 A14 14 0 1 0 55.1 73 Z" fill="url(#eye)"/>
+  <path d="M85 66 L72.9 59 A14 14 0 1 1 72.9 73 Z" fill="url(#eye)"/>
+
+  <!-- three pellets for a mouth -->
+  <g fill="#f1eee9">
+    <circle cx="50" cy="107" r="3.4"/><circle cx="64" cy="109.5" r="3.4"/><circle cx="78" cy="107" r="3.4"/>
+  </g>
+</svg>

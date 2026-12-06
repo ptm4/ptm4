@@ -1,10 +1,14 @@
-# One Linux VM on plex, created from a cloud image, configured by cloud-init.
-# Conventions (runbook section 5, decision 4):
-#   IP    = 192.168.1.<ip_last>, ip_last from 13 to 23
-#   VMID  = 100 + ip_last
+# One Linux VM on a Proxmox host, created from a cloud image, configured by cloud-init.
+# Shared by every host: a VM is one folder under homelab/hosts/<host>/deployments/<name>/
+# whose main.tf calls this module.
+# Conventions:
+#   IP    = 192.168.1.<ip_last>, ip_last from 200 to 253. The router's DHCP pool ends at
+#           .199, so these addresses are never handed to another device and a VM needs no
+#           reservation in the router. Every hypervisor draws from this one block;
+#           homelab/terraform/addresses.sh shows who has what and refuses duplicates.
+#   VMID  = 100 + ip_last            (.200 is VM 300)
 #   MAC   = BC:24:11:00:01:<ip_last as two hex digits>
-#   cloud-init user-data = homelab/terraform/deployments/<name>/cloud-init.yaml, installed as
-#                          local:snippets/<name>.yaml
+#   cloud-init user-data = that folder's cloud-init.yaml, installed as local:snippets/<name>.yaml
 
 terraform {
   required_providers {
@@ -20,24 +24,29 @@ variable "name" {
 }
 
 variable "ip_last" {
-  description = "Last octet of the address, 13 to 23."
+  description = "Last octet of the address, 200 to 253."
   type        = number
 
   validation {
-    condition     = var.ip_last >= 13 && var.ip_last <= 23
-    error_message = "ip_last must be between 13 and 23 (the guest range on this LAN)."
+    condition     = var.ip_last >= 200 && var.ip_last <= 253
+    error_message = "ip_last must be between 200 and 253 (the VM block, outside the router's DHCP pool)."
   }
 }
 
-variable "image_id" {
-  description = "Volume id of the cloud image to import the disk from. Images are downloaded by deployments/base."
+variable "image" {
+  description = "Which cloud image the VM's disk is copied from: debian-13 or ubuntu-26.04. The images are downloaded by the host's deployments/base."
   type        = string
-  default     = "local:import/debian-13-genericcloud-amd64.qcow2"
+  default     = "debian-13"
+
+  validation {
+    condition     = contains(["debian-13", "ubuntu-26.04"], var.image)
+    error_message = "image must be \"debian-13\" or \"ubuntu-26.04\". To offer another one, add it to deployments/base and to local.images in this module."
+  }
 }
 
 variable "node" {
-  type    = string
-  default = "plex"
+  description = "Proxmox node (hypervisor) the VM runs on. Every main.tf passes node = var.host."
+  type        = string
 }
 
 variable "gateway" {
@@ -77,6 +86,11 @@ variable "protect" {
 }
 
 locals {
+  # name used in a VM's main.tf  =>  where deployments/base stored that image
+  images = {
+    "debian-13"    = "local:import/debian-13-genericcloud-amd64.qcow2"
+    "ubuntu-26.04" = "local:import/ubuntu-26.04-server-cloudimg-amd64.qcow2"
+  }
   vmid = 100 + var.ip_last
   ip   = "192.168.1.${var.ip_last}"
   mac  = format("BC:24:11:00:01:%02X", var.ip_last)
@@ -86,7 +100,7 @@ resource "proxmox_virtual_environment_vm" "this" {
   name        = var.name
   node_name   = var.node
   vm_id       = local.vmid
-  description = "Managed by OpenTofu (homelab/terraform/deployments). Do not change in the UI."
+  description = "Managed by OpenTofu (homelab/hosts/${var.node}/deployments/${var.name}). Do not change in the UI."
   tags        = sort(concat(["tofu"], var.tags))
   on_boot     = true
   protection  = var.protect
@@ -112,7 +126,7 @@ resource "proxmox_virtual_environment_vm" "this" {
 
   disk {
     datastore_id = "local-zfs"
-    import_from  = var.image_id
+    import_from  = local.images[var.image]
     interface    = "virtio0"
     iothread     = true
     discard      = "on"

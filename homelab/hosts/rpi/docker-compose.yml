@@ -68,6 +68,10 @@ services:
         192.168.1.54 android.lan
         192.168.1.12 plex.lan
         192.168.1.12 plex
+        192.168.1.200 ntfy.lan
+        192.168.1.200 ntfy
+        192.168.1.201 kuma.lan
+        192.168.1.201 kuma
     volumes:
       - pihole_data:/etc/pihole
       - dnsmasq_data:/etc/dnsmasq.d

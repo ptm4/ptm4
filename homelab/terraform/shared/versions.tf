@@ -1,4 +1,4 @@
-# Shared by every deployment under homelab/terraform/deployments/.
+# Shared by every deployment under homelab/hosts/<host>/deployments/.
 # run.sh (used by the workflow plex-guests.yml, by whatif.sh and by the repo checks) COPIES this file into a
 # deployment folder as zz_shared.tf before running OpenTofu there. Do not copy it by hand
 # and do not commit the copies (they are in .gitignore).
@@ -13,7 +13,7 @@ terraform {
     }
   }
 
-  # One state file per deployment, on plex, outside the repo. The path is passed at init:
+  # One state file per deployment, on the hypervisor itself, outside the repo. The path is passed at init:
   #   -backend-config="path=/var/lib/homelab/tofu/state/<deployment>.tfstate"
   backend "local" {}
 
@@ -46,9 +46,14 @@ variable "state_passphrase" {
   sensitive   = true
 }
 
-# The API token comes from the environment variable PROXMOX_VE_API_TOKEN.
+variable "host" {
+  description = "The hypervisor this deployment belongs to, which is also its Proxmox node name. Set by run.sh (TF_VAR_host) from the folder the deployment is in."
+  type        = string
+}
+
+# Nothing host-specific is written here, so every hypervisor uses this same file:
+#   PROXMOX_VE_ENDPOINT   set by run.sh from the host name (https://<host>.lan:8006/)
+#   PROXMOX_VE_API_TOKEN  from /etc/homelab/<host>-tofu.env on that host
 # There is no ssh block on purpose: nothing here needs SSH (cloud-init files are placed by
 # the workflow, disks are imported through the API).
-provider "proxmox" {
-  endpoint = "https://plex.lan:8006/"
-}
+provider "proxmox" {}

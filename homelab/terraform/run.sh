@@ -1,29 +1,46 @@
 #!/usr/bin/env bash
-# run.sh: validate, plan or apply ONE deployment folder of plex.
+# run.sh: validate, plan or apply ONE deployment folder of one hypervisor.
 #
-#   run.sh validate <name>   syntax and convention checks only (no state, no API); used by CI
-#   run.sh plan     <name>   read-only plan against plex's API; used by whatif.sh
-#   run.sh apply    <name>   plan, refuse deletes unless ALLOW_DESTROY=DESTROY, then apply;
-#                            used by .github/workflows/plex-guests.yml on plex's own runner
+#   run.sh validate <name> [host]   syntax and convention checks only (no state, no API); used by CI
+#   run.sh plan     <name> [host]   read-only plan against the host's API; used by whatif.sh
+#   run.sh apply    <name> [host]   plan, refuse deletes unless ALLOW_DESTROY=DESTROY, then apply;
+#                                   used by .github/workflows/plex-guests.yml on the host's own runner
 #
-# <name> is a folder under homelab/terraform/deployments/. Every deployment has its own
-# encrypted state file: /var/lib/homelab/tofu/state/<name>.tfstate.
+# [host] defaults to plex. <name> is a folder under homelab/hosts/<host>/deployments/.
+# This folder (homelab/terraform) holds only what every host shares: the module, the
+# provider settings, the template and these scripts. Every deployment has its own encrypted
+# state file on its host: /var/lib/homelab/tofu/state/<name>.tfstate.
 #
 # If the folder no longer exists but its state file does ("orphan"), plan/apply run with an
 # empty configuration, which means: destroy everything that deployment created. That is how
 # a VM is removed after its folder was deleted. It still needs ALLOW_DESTROY=DESTROY.
 #
+# Apps: if the folder has app/compose.yaml, apply also copies app/ to /opt/app inside the VM
+# and runs `docker compose up -d --remove-orphans` there. That happens on every apply, also
+# when the plan itself has no changes, so a push that only edits app/ is deployed too.
+# plex logs in to its guests with its own key, /var/lib/homelab/tofu/guest-key (created on
+# first use, never leaves plex). Its public half reaches a VM through the line
+# "- __PLEX_DEPLOY_KEY__" in cloud-init.yaml, which is filled in when the snippet is installed.
+#
 # plan and apply expect PROXMOX_VE_API_TOKEN and TF_VAR_state_passphrase in the environment
-# (source /etc/homelab/plex-tofu.env first). Exit codes: 0 ok, 1 error, 3 refused (deletes).
+# (source /etc/homelab/<host>-tofu.env first). Exit codes: 0 ok, 1 error, 3 refused (deletes).
 set -euo pipefail
 
-mode=${1:?usage: run.sh <validate|plan|apply> <deployment>}
-name=${2:?usage: run.sh <validate|plan|apply> <deployment>}
+mode=${1:?usage: run.sh <validate|plan|apply> <deployment> [host]}
+name=${2:?usage: run.sh <validate|plan|apply> <deployment> [host]}
+host=${3:-plex}
 here=$(cd "$(dirname "$0")" && pwd)
-root="$here"
+[[ "$host" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "::error::'$host' is not a valid host name"; exit 1; }
+root="$here/../hosts/$host"
 dep="$root/deployments/$name"
+# The provider reads its API address from here, and the .tf files read the host's name as
+# var.host (the Proxmox node), so nothing host-specific is written in them.
+export PROXMOX_VE_ENDPOINT=${PROXMOX_VE_ENDPOINT:-https://$host.lan:8006/}
+export TF_VAR_host="$host"
 state_dir=${PLEX_TOFU_STATE_DIR:-/var/lib/homelab/tofu}
 state="$state_dir/state/$name.tfstate"
+guest_key="$state_dir/guest-key"
+guest_known="$state_dir/guest-known-hosts"
 
 err() { echo "::error::deployment $name: $*"; exit 1; }
 note() { echo "[$name] $*"; }
@@ -38,7 +55,7 @@ if [ ! -d "$dep" ]; then
     dep=$(mktemp -d /tmp/tofu-orphan.XXXXXX)
     note "folder is gone but state exists: planning the removal of everything this deployment created"
   else
-    err "no folder deployments/$name and no state file for it"
+    err "no folder homelab/hosts/$host/deployments/$name and no state file for it"
   fi
 fi
 
@@ -55,14 +72,60 @@ if [ "$orphan" = 0 ]; then
     grep -qx "hostname: $name" "$ci" || err "cloud-init.yaml must contain: hostname: $name"
     mine=$(sed -nE 's/^[[:space:]]*ip_last[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$dep/main.tf" | head -1)
     [ -n "$mine" ] || err "main.tf must set ip_last"
-    for other in "$root"/deployments/*/main.tf; do
-      d=$(basename "$(dirname "$other")")
-      case "$d" in _*|"$name") continue ;; esac
-      theirs=$(sed -nE 's/^[[:space:]]*ip_last[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$other" | head -1)
-      if [ -n "$theirs" ] && [ "$theirs" = "$mine" ]; then err "ip_last $mine is already used by deployments/$d"; fi
-    done
+    # No two VMs on ANY host may share an address, and all must be inside the VM block.
+    if ! out=$(bash "$here/addresses.sh" check 2>&1); then
+      echo "$out"
+      err "address check failed (see CLASH / OUT OF BLOCK above). The next free address is printed there too."
+    fi
+    if [ -d "$dep/app" ]; then
+      [ -f "$dep/app/compose.yaml" ] || err "app/ exists but app/compose.yaml is missing"
+      grep -qE '^[[:space:]]*-[[:space:]]*__PLEX_DEPLOY_KEY__[[:space:]]*$' "$ci" || err "app/ needs this line under ssh_authorized_keys in cloud-init.yaml:  - __PLEX_DEPLOY_KEY__"
+      grep -q 'docker-compose-plugin' "$ci" || err "app/ needs docker: cloud-init.yaml must install docker-ce and docker-compose-plugin (copy the install-docker part from the template)"
+    fi
   fi
 fi
+
+# -- apps: copy app/ into the VM and bring the containers up -------------------------------
+ensure_guest_key() {
+  if [ ! -f "$guest_key" ]; then
+    ssh-keygen -q -t ed25519 -N '' -C plex-guest-deploy -f "$guest_key"
+    note "created the key plex uses to log in to its guests ($guest_key)"
+  fi
+}
+
+sync_app() {
+  [ -f "$dep/app/compose.yaml" ] || return 0
+  [ -f "$guest_key" ] || err "app: plex has no guest key yet, so this VM was created without it. Add the key by hand or rebuild the VM."
+  local ip="192.168.1.$mine" ok=0 i
+  local -a so=(-i "$guest_key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5
+               -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$guest_known" -o LogLevel=ERROR)
+  if [ "${vm_created:-0}" != 0 ]; then
+    # a new VM has new host keys: forget the ones of its predecessor at this address
+    ssh-keygen -q -R "$ip" -f "$guest_known" >/dev/null 2>&1 || true
+  fi
+  note "app: waiting for an ssh login on $ip"
+  for i in $(seq 1 72); do
+    if ssh "${so[@]}" "ptm@$ip" true </dev/null 2>/dev/null; then ok=1; break; fi
+    sleep 5
+  done
+  [ "$ok" = 1 ] || err "app: no ssh login on $ip after 6 minutes"
+  # On first boot cloud-init is still installing packages: wait for it, then insist on docker.
+  ssh "${so[@]}" "ptm@$ip" 'timeout 900 cloud-init status --wait >/dev/null 2>&1; echo "cloud-init: $(cloud-init status 2>/dev/null | head -1)"; sudo docker compose version >/dev/null 2>&1' </dev/null \
+    || err "app: docker compose does not work in the VM (see /var/log/cloud-init-output.log there)"
+  tar -C "$dep/app" -cf - . | ssh "${so[@]}" "ptm@$ip" '
+    set -e
+    sudo rm -rf /opt/app.new /opt/app.old
+    sudo mkdir -p /opt/app.new
+    sudo tar -C /opt/app.new --no-same-owner -xf -
+    if [ -d /opt/app ]; then sudo mv /opt/app /opt/app.old; fi
+    sudo mv /opt/app.new /opt/app
+    sudo rm -rf /opt/app.old
+    cd /opt/app
+    sudo docker compose up -d --remove-orphans
+    sudo docker compose ps
+  ' || err "app: copying app/ or starting the containers failed"
+  note "app: /opt/app in the VM matches app/ and the containers are up"
+}
 
 # -- assemble: every deployment gets the same provider, backend and encryption settings ----
 cp "$here/shared/versions.tf" "$dep/zz_shared.tf"
@@ -115,10 +178,14 @@ if [ "$rc" = 0 ]; then
     sudo rm -f "/var/lib/vz/snippets/$name.yaml"
     note "nothing left in this deployment: state file and cloud-init snippet removed"
   fi
+  if [ "$orphan" = 0 ] && [ "$name" != base ] && [ -f "$dep/app/compose.yaml" ]; then
+    if [ "$mode" = apply ]; then sync_app; else note "an apply would also copy app/ into the VM and run docker compose up -d"; fi
+  fi
   exit 0
 fi
 
 deletes=$(tofu show -json "$plan" | jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length')
+vm_created=$(tofu show -json "$plan" | jq '[.resource_changes[]? | select(.type == "proxmox_virtual_environment_vm") | select(.change.actions | index("create"))] | length')
 note "the plan has changes; resources it deletes or replaces: $deletes"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
@@ -135,12 +202,18 @@ if [ "$deletes" != 0 ] && [ "${ALLOW_DESTROY:-}" != DESTROY ]; then
 fi
 
 if [ "$mode" = plan ]; then
+  if [ "$orphan" = 0 ] && [ -f "$dep/app/compose.yaml" ]; then note "an apply would also copy app/ into the VM and run docker compose up -d"; fi
   note "dry run only, nothing applied"
   exit 0
 fi
 
 if [ "$orphan" = 0 ] && [ "$name" != base ]; then
-  sudo install -m 0644 -o root -g root "$dep/cloud-init.yaml" "/var/lib/vz/snippets/$name.yaml"
+  # Install the cloud-init snippet, with plex's guest key filled in where the file asks for it.
+  ensure_guest_key
+  rendered=$(mktemp /tmp/tofu-ci.XXXXXX)
+  sed "s|__PLEX_DEPLOY_KEY__|$(cat "$guest_key.pub")|" "$dep/cloud-init.yaml" > "$rendered"
+  sudo install -m 0644 -o root -g root "$rendered" "/var/lib/vz/snippets/$name.yaml"
+  rm -f "$rendered"
 fi
 tofu apply -input=false "${lock_args[@]}" "$plan"
 if [ "$orphan" = 1 ]; then
@@ -149,3 +222,4 @@ if [ "$orphan" = 1 ]; then
   note "deployment removed: state file and cloud-init snippet deleted"
 fi
 note "applied"
+if [ "$orphan" = 0 ] && [ "$name" != base ]; then sync_app; fi

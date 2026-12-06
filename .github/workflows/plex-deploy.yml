@@ -142,6 +142,68 @@ jobs:
           fi
           sudo install -d -m 0755 -o root -g root /var/lib/vz/snippets
 
+      # ISO library: opti's ptm/iso folder, read-only, shown in Proxmox as storage "opti-iso"
+      # (ISOs appear as opti-iso:iso/<file>.iso). Nothing is copied to plex.
+      # The whole definition is here, in the repo. The only thing not in the repo is the
+      # password of the share login: Peter writes it once to /etc/homelab/opti-smb.pw (root
+      # only, see homelab/hosts/plex/README.md, "ISO library"). This step creates the storage
+      # from that file, keeps its settings as written here, follows a changed password, and
+      # shows what the library offers. The password is handed to pvesm on standard input, so
+      # it never appears on a command line, in the sudo log or in this run's output.
+      - name: ISO library (storage opti-iso)
+        run: |
+          set -euo pipefail
+          id=opti-iso
+          pw=/etc/homelab/opti-smb.pw
+          want_server=192.168.1.11; want_share=red; want_subdir=/ptm; want_user=ptm
+          want_content=iso; want_dirs="iso=iso"; want_options=ro
+          get() { sudo pvesh get "/storage/$id" --output-format json 2>/dev/null || true; }
+          json=$(get)
+          if [ -z "$json" ]; then
+            if ! sudo test -s "$pw"; then
+              echo "::notice::storage $id not created yet: $pw is missing. Peter writes it once (homelab/hosts/plex/README.md, 'ISO library'), then re-run this workflow."
+              exit 0
+            fi
+            sudo sh -c "pvesm add cifs $id --server $want_server --share $want_share --subdir $want_subdir --username $want_user --content $want_content --content-dirs $want_dirs --options $want_options --create-subdirs 0 --password < $pw" \
+              || { echo "::error::could not create storage $id (wrong password in $pw, or opti not reachable?)"; exit 1; }
+            echo "installed storage $id"
+            json=$(get)
+          fi
+          cur() { printf '%s' "$json" | jq -r --arg k "$1" '.[$k] // "" | tostring'; }
+          [ "$(cur type)" = cifs ] || { echo "::error::storage $id exists but is not a network share (cifs) storage"; exit 1; }
+          # server and share cannot be changed on an existing storage: only check them
+          if [ "$(cur server)" != "$want_server" ] || [ "$(cur share)" != "$want_share" ]; then
+            echo "::error::storage $id points at //$(cur server)/$(cur share), expected //$want_server/$want_share"; exit 1
+          fi
+          args=()
+          [ "$(cur subdir)" = "$want_subdir" ] || args+=(--subdir "$want_subdir")
+          [ "$(cur username)" = "$want_user" ] || args+=(--username "$want_user")
+          [ "$(cur content)" = "$want_content" ] || args+=(--content "$want_content")
+          [ "$(cur content-dirs)" = "$want_dirs" ] || args+=(--content-dirs "$want_dirs")
+          [ "$(cur options)" = "$want_options" ] || args+=(--options "$want_options")
+          [ "$(cur create-subdirs)" = 0 ] || args+=(--create-subdirs 0)
+          if [ "${#args[@]}" = 0 ]; then
+            echo "unchanged storage $id"
+          else
+            sudo pvesm set "$id" "${args[@]}"
+            echo "installed storage $id settings: ${args[*]}"
+          fi
+          # follow a changed password (compare inside a root shell; nothing is printed)
+          if sudo test -s "$pw"; then
+            if sudo sh -c "printf 'password=%s\\n' \"\$(cat $pw)\" | cmp -s - /etc/pve/priv/storage/$id.pw"; then
+              echo "unchanged share password"
+            else
+              sudo sh -c "pvesm set $id --password < $pw"
+              echo "installed share password"
+            fi
+          fi
+          if sudo pvesm status --storage "$id" 2>/dev/null | awk 'NR>1 {print $3}' | grep -qx active; then
+            echo "ISOs offered by $id:"
+            sudo pvesm list "$id" --content iso | awk 'NR>1 {printf "  %s  (%.1f GB)\n", $1, $4/1024/1024/1024}'
+          else
+            echo "::warning::storage $id is not active (is opti up, is the share password still right?)"
+          fi
+
       - name: OpenTofu (pinned version, pinned checksum)
         run: |
           set -euo pipefail

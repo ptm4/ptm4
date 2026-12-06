@@ -1,0 +1,15 @@
+# The container of the kuma VM. run.sh copies this folder to /opt/app in the VM and runs
+# `docker compose up -d --remove-orphans` there on every push that touches it.
+# Data lives outside /opt/app, under /srv/data, so a new copy of this folder never touches it.
+name: kuma
+
+services:
+  # Uptime Kuma: outside-in monitors for every host and service, alerts to Discord.
+  # Host network, as it always ran: ping and port monitors see the LAN directly. UI on :3001.
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: uptime-kuma
+    network_mode: host
+    volumes:
+      - /srv/data/uptime-kuma:/app/data
+    restart: unless-stopped

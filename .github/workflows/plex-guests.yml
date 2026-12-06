@@ -1,12 +1,14 @@
 name: Deploy plex guests
 
-# Guests on plex as code. One folder per VM under homelab/terraform/deployments/, each a
+# Guests on plex as code. One folder per VM under homelab/hosts/plex/deployments/, each a
 # small main.tf that calls the shared module homelab/terraform/modules/vm, plus that VM's
-# cloud-init.yaml. See homelab/terraform/README.md.
+# cloud-init.yaml and, optionally, app/compose.yaml (its containers).
+# homelab/terraform/ holds only what every hypervisor shares (module, provider settings,
+# template, run.sh). See homelab/terraform/README.md.
 #
 # What a run does:
 #   - push: plans and applies only the deployment folders the push added or changed. A change
-#     to modules/, shared/, run.sh or this file re-plans every folder. "base" (the cloud
+#     to the shared module, shared/, run.sh or this file re-plans every folder. "base" (the cloud
 #     images) always goes first. A change to template/ deploys nothing.
 #   - each folder has its own encrypted state on plex, so one VM never affects another.
 #   - a plan that deletes or replaces anything is REFUSED. To apply it: run this workflow by
@@ -22,6 +24,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "homelab/hosts/plex/deployments/**"
       - "homelab/terraform/**"
       - ".github/workflows/plex-guests.yml"
   workflow_dispatch:
@@ -44,7 +47,8 @@ jobs:
     runs-on: [self-hosted, plex]
     timeout-minutes: 60
     env:
-      ROOT: homelab/terraform
+      TF: homelab/terraform
+      DEPS: homelab/hosts/plex/deployments
       TF_IN_AUTOMATION: "1"
       TF_INPUT: "0"
       TF_PLUGIN_CACHE_DIR: /var/lib/homelab/tofu/plugin-cache
@@ -67,7 +71,7 @@ jobs:
         id: pick
         run: |
           set -euo pipefail
-          all=$(for d in "$ROOT"/deployments/*/; do n=$(basename "$d"); case "$n" in _*) ;; *) echo "$n" ;; esac; done)
+          all=$(for d in "$DEPS"/*/; do n=$(basename "$d"); case "$n" in _*) ;; *) echo "$n" ;; esac; done)
           targets=""; removed=""
           if [ "$EVENT" = workflow_dispatch ]; then
             want=${DEPLOYMENT:-all}
@@ -81,14 +85,14 @@ jobs:
             echo "no usable previous commit: planning every deployment"
             targets="$all"
           else
-            changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- "$ROOT" .github/workflows/plex-guests.yml)
-            if echo "$changed" | grep -qE "^($ROOT/(modules|shared)/|$ROOT/run\.sh|\.github/workflows/plex-guests\.yml)"; then
+            changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- "$TF" "$DEPS" .github/workflows/plex-guests.yml)
+            if echo "$changed" | grep -qE "^($TF/(modules|shared)/|$TF/run\.sh|\.github/workflows/plex-guests\.yml)"; then
               echo "shared files changed: planning every deployment"
               targets="$all"
             else
-              for n in $(echo "$changed" | sed -nE "s#^$ROOT/deployments/([^/]+)/.*#\1#p" | sort -u); do
+              for n in $(echo "$changed" | sed -nE "s#^$DEPS/([^/]+)/.*#\1#p" | sort -u); do
                 case "$n" in _*) continue ;; esac
-                if [ -d "$ROOT/deployments/$n" ]; then targets="$targets $n"; else removed="$removed $n"; fi
+                if [ -d "$DEPS/$n" ]; then targets="$targets $n"; else removed="$removed $n"; fi
               done
             fi
           fi
@@ -117,7 +121,7 @@ jobs:
           for n in $TARGETS; do
             echo "::group::deployment $n"
             rc=0
-            bash "$ROOT/run.sh" apply "$n" || rc=$?
+            bash "$TF/run.sh" apply "$n" plex || rc=$?
             echo "::endgroup::"
             if [ "$rc" != 0 ]; then
               fail=1
@@ -126,7 +130,7 @@ jobs:
             fi
           done
           for n in $REMOVED; do
-            echo "::warning::folder deployments/$n was removed, but its VM still exists. To remove the VM: run this workflow by hand with deployment=$n and DESTROY."
+            echo "::warning::folder $DEPS/$n was removed, but its VM still exists. To remove the VM: run this workflow by hand with deployment=$n and DESTROY."
           done
           if [ -z "$TARGETS" ] && [ -z "$REMOVED" ]; then echo "nothing to do"; fi
           exit "$fail"

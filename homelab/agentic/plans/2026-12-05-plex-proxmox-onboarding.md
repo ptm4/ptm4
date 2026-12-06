@@ -1153,3 +1153,41 @@ Format: `YYYY-MM-DD WP<n> <who>: <what was done>. Deviations: <none | what and w
   is a manual run with deployment=<name> and DESTROY. Read `homelab/terraform/README.md` first.
   Proven before the restructure: push created VM 113 in 45 s, a push that deletes was refused,
   a manual DESTROY run removed it.
+- 2026-12-06 LAYOUT AND ADDRESSES CHANGED AGAIN at Peter's request ("root terraform folder just
+  to contain the tf modules ... all deployments will exist in the hosts/plex folder"). This
+  replaces the entry above and decision 4 in section 5:
+  `homelab/terraform/` holds only what every hypervisor shares (`modules/vm`, `shared/`,
+  `template/`, `run.sh`, `whatif.sh`); the VM folders are `homelab/hosts/plex/deployments/<name>/`
+  (module source `../../../../terraform/modules/vm`). `run.sh` and `whatif.sh` take the host as
+  an optional last argument (default plex) and set PROXMOX_VE_ENDPOINT from it. VM addresses
+  are now `192.168.1.200` to `.250` (VMID 100 + last octet, so 300 to 350), NOT `.13` to `.23`:
+  Peter found a router reservation per VM annoying, so the VM block sits outside the router's
+  DHCP pool once he sets the pool's end to `.199` (his click, not ours). No reservation per VM.
+  New: a deployment may have `app/compose.yaml`; `run.sh apply` copies `app/` into the VM
+  (`/opt/app`) and runs `docker compose up -d`. plex's key for that is
+  `/var/lib/homelab/tofu/guest-key`. First VMs, named by Peter after the one service each
+  runs: `ntfy` (`192.168.1.200`, 1 core, 512 MB, 6 GB) and `kuma` (`192.168.1.201`, 1 core,
+  768 MB, 8 GB). Rule from Peter the same day: never choose a name or create a new thing
+  without telling him and getting his explicit yes first; one service per VM, smallest size
+  that works.
+- 2026-12-06 IMAGES AND ISO LIBRARY (Peter: "I want debian 13, ubuntu 26.04(latest)", then "make
+  ptm/iso the folder forget ab the images one"). `deployments/base` now also downloads the Ubuntu
+  26.04 cloud image (build 20261129); a VM picks one with `image = "debian-13"` (default) or
+  `image = "ubuntu-26.04"` in its main.tf (map `local.images` in `homelab/terraform/modules/vm`).
+  Docker in VMs comes from Docker's own apt source on both distributions, like on opti and rpi
+  (script `install-docker` inside the template's cloud-init.yaml, key pinned by sha256).
+  ISO library: Proxmox storage `opti-iso` = opti's `ptm/iso` over SMB, read-only
+  (`//192.168.1.11/red`, subdir `/ptm`, `content-dirs iso=iso`). It is created once by Peter with
+  the command in `homelab/hosts/plex/README.md` because it prompts for the share password;
+  `plex-deploy.yml` (step "ISO library") then keeps its settings and lists the ISOs. A base-image
+  comparison was done in the thread "Choose base image for plex VMs": Debian 13 genericcloud for
+  small Docker VMs, Debian 13 "generic" or Ubuntu 26.04 for the media/iGPU and LLM VMs.
+- 2026-12-06 ADDRESS CHECK (Peter: "add a way so we dont hit on the same address"; plex and opti
+  both draw VM addresses from `.200` to `.253`). New `homelab/terraform/addresses.sh`: reads
+  `ip_last` from every `homelab/hosts/<host>/deployments/<name>/main.tf` on every host, prints
+  who has which address and the next free one; `addresses.sh check` exits 1 on a duplicate or
+  an address outside the block. Called by checks.yml, by `run.sh` (replaces its per-host
+  check) and by `whatif.sh` before it copies anything. `reserved-addresses.txt` holds addresses
+  of things without a VM folder. Module range is now 200 to 253. The hypervisor name is no
+  longer written in any .tf file: `run.sh` exports `TF_VAR_host`, `shared/versions.tf` declares
+  `variable "host"`, and every main.tf passes `node = var.host`.

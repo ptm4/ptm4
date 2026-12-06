@@ -1,0 +1,30 @@
+# The throwaway container that runs commands for folder mode.
+#
+# The model never runs commands on the host. It runs them here, where the only piece of the host it can
+# see is the one folder you picked (mounted at /work). The container is deleted when you close the folder,
+# so anything a command installs or breaks in here is gone with it.
+#
+# Built by "pacbot workspace build" (and automatically the first time folder mode needs it).
+# To add tools for good, add them below and bump the tag in pacbot.conf, [workspace] image.
+FROM mcr.microsoft.com/powershell:7.5-ubuntu-24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    POWERSHELL_TELEMETRY_OPTOUT=1 \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_BREAK_SYSTEM_PACKAGES=1
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl wget git ripgrep jq file tree less unzip zip make \
+      python3 python3-pip python3-venv shellcheck \
+ && rm -rf /var/lib/apt/lists/*
+
+# Linting and testing for PowerShell scripts.
+RUN pwsh -NoLogo -NoProfile -Command "Set-PSRepository PSGallery -InstallationPolicy Trusted; Install-Module PSScriptAnalyzer, Pester -Scope AllUsers -Force"
+
+# Git refuses to work in a folder owned by another user id; inside the container /work always looks that way.
+RUN git config --system --add safe.directory '*'
+
+WORKDIR /work
+CMD ["sleep", "infinity"]
