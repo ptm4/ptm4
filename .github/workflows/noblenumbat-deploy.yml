@@ -57,7 +57,7 @@ jobs:
         #   sudo umount /mnt/opti-<X> && ls /mnt/opti-<X>   (automount re-triggers cleanly)
         run: |
           rc=0
-          for m in /mnt/opti-shows /mnt/opti-library /mnt/opti-media; do
+          for m in /mnt/opti-shows /mnt/opti-library /mnt/opti-media /mnt/opti-downloads; do
             if ! timeout 10 ls "$m" >/dev/null 2>&1; then
               echo "::error::$m is not traversable (stale/hung CIFS?) — aborting before any container is touched"
               rc=1

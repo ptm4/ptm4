@@ -19,10 +19,30 @@ services:
   radarr:
     volumes:
       - /mnt/opti-library:/data/movies
+      - /mnt/opti-downloads:/data/downloads
 
   sonarr:
     volumes:
       - /mnt/opti-shows:/data/tvshows
+      - /mnt/opti-downloads:/data/downloads
+
+  # Downloads live on opti since 2026-12 (share folder ptm/Downloads = /srv/red/fs/ptm/Downloads
+  # there, mounted here as /mnt/opti-downloads). Until then they filled this host's own disk
+  # (375 GB, root at 99 %). The bind is nested over the /srv/media:/data bind, the same way the
+  # movie and TV libraries are, so every app keeps seeing /data/downloads and no setting inside
+  # qBittorrent, SABnzbd or the *arr apps changes. The old local folder /srv/media/downloads is
+  # only hidden from the containers by this, not deleted.
+  qbittorrent:
+    volumes:
+      - /mnt/opti-downloads:/data/downloads
+
+  sabnzbd:
+    volumes:
+      - /mnt/opti-downloads:/data/downloads
+
+  lidarr:
+    volumes:
+      - /mnt/opti-downloads:/data/downloads
 
   bazarr:
     volumes:
@@ -40,6 +60,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - ${MEDIA_DIRECTORY}:/data
       - ${INSTALL_DIRECTORY}/config/mylar3:/config
+      - /mnt/opti-downloads:/data/downloads
     #ports: # mylar3 — published via gluetun
       #- 8090:8090 # mylar3
     restart: unless-stopped
@@ -123,6 +144,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - ${MEDIA_DIRECTORY}:/data
       - ${INSTALL_DIRECTORY}/config/readarr:/config
+      - /mnt/opti-downloads:/data/downloads
     ports:
       - 8788:8787
     restart: unless-stopped

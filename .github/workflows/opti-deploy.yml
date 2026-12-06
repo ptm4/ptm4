@@ -83,6 +83,21 @@ jobs:
           sudo cp "$GITHUB_WORKSPACE/homelab/tools/automation/homelab-autoreboot.sh" /usr/local/bin/
           sudo chmod +x /usr/local/bin/homelab-autoupdate.sh /usr/local/bin/homelab-autoreboot.sh
 
+      # HL_HOSTS and HL_JOURNAL_HOSTS are not secrets, so they come from the repo instead of
+      # the hand-managed /etc/hl-agents.env. The collector and ingest units load this file
+      # after hl-agents.env, and systemd lets the later EnvironmentFile win. Installed before
+      # the units so the file exists when they are next started.
+      - name: Install fleet host lists (hl-fleet.env)
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/homelab/hosts/opti/hl-fleet.env"
+          if grep -q $'\r' "$src"; then echo "::error::hl-fleet.env has CR line endings"; exit 1; fi
+          grep -q '^HL_HOSTS=opti=127\.0\.0\.1,' "$src" || { echo "::error::HL_HOSTS must start with opti=127.0.0.1"; exit 1; }
+          grep -q '^HL_JOURNAL_HOSTS=opti' "$src" || { echo "::error::HL_JOURNAL_HOSTS must start with opti"; exit 1; }
+          if grep -vE '^(#|$)' "$src" | grep -q '[" ]'; then echo "::error::no quotes or spaces allowed in hl-fleet.env values"; exit 1; fi
+          sudo install -D -m 0644 -o root -g root "$src" /etc/homelab/hl-fleet.env
+          grep -vE '^(#|$)' /etc/homelab/hl-fleet.env
+
       - name: Install systemd units
         run: |
           sudo cp "$GITHUB_WORKSPACE"/homelab/hosts/opti/systemd/*.service \

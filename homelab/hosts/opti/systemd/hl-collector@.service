@@ -25,8 +25,10 @@ User=ptm
 SupplementaryGroups=systemd-journal
 # journald-hunter fleet mode: read these hosts' journals (remote ones over SSH via
 # _hosts.py, nothing installed on them). Other collectors ignore it.
-Environment=HL_JOURNAL_HOSTS=opti,rpi,noblenumbat
+# The host list is HL_JOURNAL_HOSTS in /etc/homelab/hl-fleet.env.
 EnvironmentFile=-/etc/hl-agents.env
+# Fleet lists (HL_HOSTS, HL_JOURNAL_HOSTS) from the repo. Must stay AFTER hl-agents.env: the later file wins.
+EnvironmentFile=-/etc/homelab/hl-fleet.env
 ExecCondition=/usr/bin/python3 /srv/red/fs/ptm/repo/ptm4/homelab/hosts/opti/agent-dispatcher.py --is-enabled %i
 ExecStartPre=/usr/bin/mountpoint -q /srv/red
 ExecStart=/usr/bin/python3 /srv/red/fs/ptm/repo/ptm4/homelab/hosts/opti/agent-dispatcher.py --run %i

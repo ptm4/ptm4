@@ -13,8 +13,9 @@ Type=oneshot
 User=ptm
 # Full journal read for journald-hunter; keep in step with hl-collector@.service.
 SupplementaryGroups=systemd-journal
-Environment=HL_JOURNAL_HOSTS=opti,rpi,noblenumbat
 EnvironmentFile=-/etc/hl-agents.env
+# Fleet lists (HL_HOSTS, HL_JOURNAL_HOSTS) from the repo. Must stay AFTER hl-agents.env: the later file wins.
+EnvironmentFile=-/etc/homelab/hl-fleet.env
 ExecStartPre=/usr/bin/mountpoint -q /srv/red
 ExecStart=/usr/bin/python3 /srv/red/fs/ptm/repo/ptm4/homelab/hosts/opti/agent-dispatcher.py --run %i
 TimeoutStartSec=20min
