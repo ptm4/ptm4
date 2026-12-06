@@ -17,6 +17,7 @@ on:
     paths:
       - "homelab/tools/**"
       - "homelab/hosts/**"
+      - "homelab/terraform/**"
       - "homelab/agentic/**"
       - ".github/workflows/**"
   pull_request:
@@ -118,17 +119,22 @@ jobs:
           tofu_version: 1.13.11
           tofu_wrapper: false
 
-      - name: plex OpenTofu config validates
-        # Catches a typo in the .tf files before the push reaches the plex runner. Needs no
+      - name: plex deployments validate
+        # Every folder under homelab/terraform/deployments (except those starting with "_")
+        # is checked the same way the deploy does it: naming conventions, then
+        # `tofu validate`. Catches a typo before the push reaches the plex runner. Needs no
         # LAN and no credentials. The passphrase below is a dummy so the encryption block
         # can be evaluated; it is not a secret and encrypts nothing.
-        working-directory: homelab/hosts/plex/tofu
         env:
           TF_VAR_state_passphrase: "ci-validate-only-not-a-secret-000000"
         run: |
-          if grep -rq 'FILL_IN' . ; then echo "::error::a file under homelab/hosts/plex/tofu still contains FILL_IN"; exit 1; fi
-          tofu init -backend=false -input=false -lockfile=readonly
-          tofu validate
+          set -euo pipefail
+          for d in homelab/terraform/deployments/*/; do
+            n=$(basename "$d")
+            case "$n" in _*) continue ;; esac
+            echo "--- $n"
+            bash homelab/terraform/run.sh validate "$n"
+          done
 
       - name: Workflows reference no pre-restructure paths
         # The 2026-07-26 restructure moved everything; a merge that resurrects an old

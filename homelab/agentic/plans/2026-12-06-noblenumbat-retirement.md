@@ -58,7 +58,7 @@ Each line is its own work package with its own yes from Peter.
    Open question for Peter: after this, nothing outside plex watches plex. See section 5.
 3. **Clean up downloads on the laptop** with Peter: what in the 375 GB is still seeding or not
    yet imported. Everything else is deleted by Peter's decision, not by a script.
-4. **Prepare the VM in code:** `guests.tf` entry (4 vCPU, 8 GB, 60 GB disk, `.6`, protected),
+4. **Prepare the VM in code:** a folder `homelab/terraform/deployments/noblenumbat/` (4 vCPU, 8 GB, 60 GB disk, `.6`, protected),
    cloud-init with Docker, the CIFS mounts as code, the three timers and their scripts,
    hl-arch-agent, the runner with label `noblenumbat`. The VM is created with a temporary
    address and tested there with the stack stopped.

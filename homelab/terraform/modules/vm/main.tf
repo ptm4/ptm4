@@ -3,7 +3,7 @@
 #   IP    = 192.168.1.<ip_last>, ip_last from 13 to 23
 #   VMID  = 100 + ip_last
 #   MAC   = BC:24:11:00:01:<ip_last as two hex digits>
-#   cloud-init user-data = tofu/cloud-init/<name>.yaml, installed by the workflow as
+#   cloud-init user-data = homelab/terraform/deployments/<name>/cloud-init.yaml, installed as
 #                          local:snippets/<name>.yaml
 
 terraform {
@@ -15,7 +15,7 @@ terraform {
 }
 
 variable "name" {
-  description = "VM name and hostname. A file cloud-init/<name>.yaml must exist."
+  description = "VM name and hostname. Must equal the deployment folder name."
   type        = string
 }
 
@@ -30,20 +30,24 @@ variable "ip_last" {
 }
 
 variable "image_id" {
-  description = "id of a proxmox_download_file to import the disk from."
+  description = "Volume id of the cloud image to import the disk from. Images are downloaded by deployments/base."
   type        = string
+  default     = "local:import/debian-13-genericcloud-amd64.qcow2"
 }
 
 variable "node" {
-  type = string
+  type    = string
+  default = "plex"
 }
 
 variable "gateway" {
-  type = string
+  type    = string
+  default = "192.168.1.1"
 }
 
 variable "dns_server" {
-  type = string
+  type    = string
+  default = "192.168.1.10"
 }
 
 variable "cores" {
@@ -82,7 +86,7 @@ resource "proxmox_virtual_environment_vm" "this" {
   name        = var.name
   node_name   = var.node
   vm_id       = local.vmid
-  description = "Managed by OpenTofu (homelab/hosts/plex/tofu). Do not change in the UI."
+  description = "Managed by OpenTofu (homelab/terraform/deployments). Do not change in the UI."
   tags        = sort(concat(["tofu"], var.tags))
   on_boot     = true
   protection  = var.protect

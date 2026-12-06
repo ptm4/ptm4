@@ -1,25 +1,37 @@
 name: Deploy plex guests
 
-# Guests on plex as code: OpenTofu + the bpg/proxmox provider, run on plex itself against its
-# own API with the token tofu@pve!ci (/etc/homelab/plex-tofu.env, never in the repo).
+# Guests on plex as code. One folder per VM under homelab/terraform/deployments/, each a
+# small main.tf that calls the shared module homelab/terraform/modules/vm, plus that VM's
+# cloud-init.yaml. See homelab/terraform/README.md.
 #
-# Safety rule (runbook decision 11): a plan that only adds or changes is applied on push.
-# A plan that deletes or replaces ANYTHING is refused. To apply it, run this workflow by hand
-# (Actions, "Deploy plex guests", Run workflow) and type DESTROY into the input.
+# What a run does:
+#   - push: plans and applies only the deployment folders the push added or changed. A change
+#     to modules/, shared/, run.sh or this file re-plans every folder. "base" (the cloud
+#     images) always goes first. A change to template/ deploys nothing.
+#   - each folder has its own encrypted state on plex, so one VM never affects another.
+#   - a plan that deletes or replaces anything is REFUSED. To apply it: run this workflow by
+#     hand, name ONE deployment and type DESTROY. DESTROY is ignored for "all".
+#   - a deleted folder does not delete its VM; the run prints a warning. Removing the VM is
+#     the same manual run with that folder's name and DESTROY.
 #
-# Cloud-init user-data files are copied to /var/lib/vz/snippets by this workflow, so the
-# provider needs no SSH access.
+# All logic for one deployment lives in homelab/terraform/run.sh, which the dry-run script
+# (whatif.sh) and the repo checks use too. Credentials come from
+# /etc/homelab/plex-tofu.env on plex, never from the repo or from GitHub.
 
 on:
   push:
     branches: [main]
     paths:
-      - "homelab/hosts/plex/tofu/**"
+      - "homelab/terraform/**"
       - ".github/workflows/plex-guests.yml"
   workflow_dispatch:
     inputs:
+      deployment:
+        description: "Folder name under deployments/, or 'all'"
+        required: false
+        default: "all"
       allow_destroy:
-        description: "Type DESTROY to apply a plan that deletes or replaces something"
+        description: "Type DESTROY to apply a plan that deletes or replaces something (one deployment only)"
         required: false
         default: ""
 
@@ -30,82 +42,95 @@ concurrency:
 jobs:
   tofu:
     runs-on: [self-hosted, plex]
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
-      DIR: homelab/hosts/plex/tofu
-      PLAN: /var/lib/homelab/tofu/plan.bin
+      ROOT: homelab/terraform
       TF_IN_AUTOMATION: "1"
       TF_INPUT: "0"
       TF_PLUGIN_CACHE_DIR: /var/lib/homelab/tofu/plugin-cache
-      ALLOW_DESTROY: ${{ github.event.inputs.allow_destroy }}
+      EVENT: ${{ github.event_name }}
+      BEFORE: ${{ github.event.before }}
+      DEPLOYMENT: ${{ github.event.inputs.deployment }}
+      ALLOW_DESTROY_INPUT: ${{ github.event.inputs.allow_destroy }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Runner is on plex
         run: |
           [ "$(hostname)" = plex ] || { echo "::error::runner is on $(hostname), not plex"; exit 1; }
 
-      - name: Install cloud-init snippets
+      - name: Choose deployments
+        id: pick
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          for f in "$DIR"/cloud-init/*.yaml; do
-            head -1 "$f" | grep -qx '#cloud-config' || { echo "::error::$f does not start with #cloud-config"; exit 1; }
-            if grep -q $'\r' "$f"; then echo "::error::$f has CR line endings"; exit 1; fi
-            if grep -q 'FILL_IN' "$f"; then echo "::error::$f still contains FILL_IN"; exit 1; fi
-            sudo install -m 0644 -o root -g root "$f" "/var/lib/vz/snippets/$(basename "$f")"
-          done
-          ls -1 /var/lib/vz/snippets/
+          all=$(for d in "$ROOT"/deployments/*/; do n=$(basename "$d"); case "$n" in _*) ;; *) echo "$n" ;; esac; done)
+          targets=""; removed=""
+          if [ "$EVENT" = workflow_dispatch ]; then
+            want=${DEPLOYMENT:-all}
+            if [ "$want" = all ]; then
+              targets="$all"
+            else
+              [[ "$want" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "::error::'$want' is not a valid deployment name"; exit 1; }
+              targets="$want"
+            fi
+          elif [ -z "${BEFORE:-}" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "no usable previous commit: planning every deployment"
+            targets="$all"
+          else
+            changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- "$ROOT" .github/workflows/plex-guests.yml)
+            if echo "$changed" | grep -qE "^($ROOT/(modules|shared)/|$ROOT/run\.sh|\.github/workflows/plex-guests\.yml)"; then
+              echo "shared files changed: planning every deployment"
+              targets="$all"
+            else
+              for n in $(echo "$changed" | sed -nE "s#^$ROOT/deployments/([^/]+)/.*#\1#p" | sort -u); do
+                case "$n" in _*) continue ;; esac
+                if [ -d "$ROOT/deployments/$n" ]; then targets="$targets $n"; else removed="$removed $n"; fi
+              done
+            fi
+          fi
+          ordered=""
+          for n in $targets; do if [ "$n" = base ]; then ordered="base"; fi; done
+          for n in $targets; do if [ "$n" != base ]; then ordered="$ordered $n"; fi; done
+          echo "deployments to run: ${ordered:-none}"
+          echo "targets=$(echo $ordered)" >> "$GITHUB_OUTPUT"
+          echo "removed=$(echo $removed)" >> "$GITHUB_OUTPUT"
 
-      - name: Plan
-        id: plan
-        working-directory: ${{ env.DIR }}
+      - name: Plan and apply each chosen deployment
+        env:
+          TARGETS: ${{ steps.pick.outputs.targets }}
+          REMOVED: ${{ steps.pick.outputs.removed }}
         run: |
-          set -euo pipefail
-          if grep -rq 'FILL_IN' --include='*.tf' .; then echo "::error::a .tf file still contains FILL_IN"; exit 1; fi
+          set -uo pipefail
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
-          set -a; . /etc/homelab/plex-tofu.env; set +a
-          tofu init -input=false -lockfile=readonly
-          tofu validate
-          rc=0
-          tofu plan -input=false -lock-timeout=120s -out="$PLAN" -detailed-exitcode || rc=$?
-          if [ "$rc" = 1 ]; then echo "::error::tofu plan failed"; exit 1; fi
-          if [ "$rc" = 0 ]; then
-            echo "No changes."
-            echo "changes=no" >> "$GITHUB_OUTPUT"
-            exit 0
+          # DESTROY only counts for a manual run that names exactly one deployment.
+          export ALLOW_DESTROY=""
+          if [ "$EVENT" = workflow_dispatch ] && [ "${DEPLOYMENT:-all}" != all ] && [ "${ALLOW_DESTROY_INPUT:-}" = DESTROY ]; then
+            export ALLOW_DESTROY=DESTROY
+            echo "destroy allowed for deployment $DEPLOYMENT by manual input"
           fi
-          destroys=$(tofu show -json "$PLAN" | jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length')
-          {
-            echo '### plex guests: plan'
-            echo '```'
-            tofu show -no-color "$PLAN" | tail -n 80
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "changes=yes" >> "$GITHUB_OUTPUT"
-          echo "destroys=$destroys" >> "$GITHUB_OUTPUT"
-          echo "The plan has changes. Resources it deletes or replaces: $destroys"
-
-      - name: Refuse a destructive plan unless it was asked for
-        if: steps.plan.outputs.changes == 'yes' && steps.plan.outputs.destroys != '0'
-        run: |
-          if [ "$ALLOW_DESTROY" = "DESTROY" ]; then
-            echo "Destroy allowed by the manual input."
-            exit 0
-          fi
-          echo "::error::This plan deletes or replaces ${{ steps.plan.outputs.destroys }} resource(s). Nothing was applied. To apply it on purpose: Actions, Deploy plex guests, Run workflow, type DESTROY."
-          exit 1
-
-      - name: Apply
-        if: steps.plan.outputs.changes == 'yes'
-        working-directory: ${{ env.DIR }}
-        run: |
-          set -euo pipefail
           set -a; . /etc/homelab/plex-tofu.env; set +a
-          tofu apply -input=false -lock-timeout=120s "$PLAN"
+          fail=0
+          for n in $TARGETS; do
+            echo "::group::deployment $n"
+            rc=0
+            bash "$ROOT/run.sh" apply "$n" || rc=$?
+            echo "::endgroup::"
+            if [ "$rc" != 0 ]; then
+              fail=1
+              echo "::error::deployment $n ended with code $rc (3 = refused because it would delete something)"
+              if [ "$n" = base ]; then echo "::error::base failed, so the other deployments were not attempted"; break; fi
+            fi
+          done
+          for n in $REMOVED; do
+            echo "::warning::folder deployments/$n was removed, but its VM still exists. To remove the VM: run this workflow by hand with deployment=$n and DESTROY."
+          done
+          if [ -z "$TARGETS" ] && [ -z "$REMOVED" ]; then echo "nothing to do"; fi
+          exit "$fail"
 
-      - name: Remove the plan file
+      - name: Remove leftover plan files
         if: always()
-        run: rm -f "$PLAN"
+        run: rm -f /var/lib/homelab/tofu/plan-*.bin /var/lib/homelab/tofu/plan.bin

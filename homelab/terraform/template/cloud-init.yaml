@@ -1,6 +1,6 @@
 #cloud-config
-hostname: plex-test01
-fqdn: plex-test01.lan
+hostname: CHANGE-ME
+fqdn: CHANGE-ME.lan
 manage_etc_hosts: true
 timezone: America/New_York
 ssh_pwauth: false

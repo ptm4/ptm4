@@ -1,6 +1,7 @@
-# OpenTofu configuration for the guests on plex.
-# Applied by .github/workflows/plex-guests.yml on plex itself. Try a change first with
-# whatif.sh. Never run `tofu apply` by hand.
+# Shared by every deployment under homelab/terraform/deployments/.
+# run.sh (used by the workflow plex-guests.yml, by whatif.sh and by the repo checks) COPIES this file into a
+# deployment folder as zz_shared.tf before running OpenTofu there. Do not copy it by hand
+# and do not commit the copies (they are in .gitignore).
 
 terraform {
   required_version = "~> 1.13.0"
@@ -12,10 +13,9 @@ terraform {
     }
   }
 
-  # State lives on plex, outside the repo, and is encrypted (see the encryption block).
-  backend "local" {
-    path = "/var/lib/homelab/tofu/terraform.tfstate"
-  }
+  # One state file per deployment, on plex, outside the repo. The path is passed at init:
+  #   -backend-config="path=/var/lib/homelab/tofu/state/<deployment>.tfstate"
+  backend "local" {}
 
   # State and plan files are encrypted with a passphrase from /etc/homelab/plex-tofu.env.
   # Do NOT rename the key provider or the method: the encrypted state refers to these names.
@@ -51,10 +51,4 @@ variable "state_passphrase" {
 # the workflow, disks are imported through the API).
 provider "proxmox" {
   endpoint = "https://plex.lan:8006/"
-}
-
-locals {
-  node       = "plex"
-  gateway    = "192.168.1.1"
-  dns_server = "192.168.1.10"
 }

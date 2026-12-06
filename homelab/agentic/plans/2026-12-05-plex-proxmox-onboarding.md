@@ -1142,3 +1142,14 @@ Format: `YYYY-MM-DD WP<n> <who>: <what was done>. Deviations: <none | what and w
   unit were installed on plex by hand, identical to the repo files, and verified by a reboot.
   The first plex-deploy run should report them `unchanged`. Remaining in WP7: Peter commits,
   registers the runner (WP6 step 6), pushes; then steps 4 to 6.
+- 2026-12-06 WP9 done, then RESTRUCTURED at Peter's request (he asked for "a consistent tf module"
+  and "a deployments folder" where adding a folder deploys a VM). The layout in WP9 and in
+  templates T22 to T28 is superseded. Current layout, all under `homelab/terraform/` (Peter
+  asked for that location): `deployments/<name>/` (main.tf calling `../../modules/vm`, plus
+  cloud-init.yaml), `deployments/base/` for the cloud images, `template/` to copy from;
+  `shared/versions.tf` and the lock file are copied into a folder at run time by `run.sh`
+  (validate | plan | apply), which the workflow, `whatif.sh <name|all>` and checks.yml all call. One encrypted state file
+  per deployment in /var/lib/homelab/tofu/state/. A deleted folder never deletes its VM; removal
+  is a manual run with deployment=<name> and DESTROY. Read `homelab/terraform/README.md` first.
+  Proven before the restructure: push created VM 113 in 45 s, a push that deletes was refused,
+  a manual DESTROY run removed it.
