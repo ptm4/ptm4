@@ -6,7 +6,8 @@
 #           .199, so these addresses are never handed to another device and a VM needs no
 #           reservation in the router. Every hypervisor draws from this one block;
 #           homelab/terraform/addresses.sh shows who has what and refuses duplicates.
-#   VMID  = 100 + ip_last            (.200 is VM 300)
+#   VMID  = ip_last                  (192.168.1.200 is VM 200: the ID in the Proxmox tree
+#           is the last number of the address)
 #   MAC   = BC:24:11:00:01:<ip_last as two hex digits>
 #   cloud-init user-data = that folder's cloud-init.yaml, installed as local:snippets/<name>.yaml
 
@@ -91,7 +92,7 @@ locals {
     "debian-13"    = "local:import/debian-13-genericcloud-amd64.qcow2"
     "ubuntu-26.04" = "local:import/ubuntu-26.04-server-cloudimg-amd64.qcow2"
   }
-  vmid = 100 + var.ip_last
+  vmid = var.ip_last
   ip   = "192.168.1.${var.ip_last}"
   mac  = format("BC:24:11:00:01:%02X", var.ip_last)
 }

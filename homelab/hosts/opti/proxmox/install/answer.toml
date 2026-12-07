@@ -1,0 +1,41 @@
+# Unattended Proxmox VE install for opti (Dell OptiPlex 7010, 192.168.1.11).
+# Embedded into the installer ISO by build-iso.sh (proxmox-auto-install-assistant, --fetch-from iso).
+#
+# THE INSTALLER ERASES THE DISK IT IS POINTED AT. It is pointed at one disk only, by serial
+# number: the Hitachi (HTS547564A9E384, serial 110926J2380053CXKRHC). Peter approved wiping
+# it on 2026-12-06. The WD Red (pool red) and the Seagate (old Debian, the way back) do not
+# match the filter, and on the install evening they are unplugged as well.
+#
+# @ROOT_HASH@ and @SSH_KEY@ are filled in by build-iso.sh into a copy outside the repo.
+# The root password is a random value nobody keeps; login is by SSH key, and Peter sets his
+# own root password afterwards with: ssh root@192.168.1.11 passwd
+
+[global]
+keyboard = "en-us"
+country = "us"
+fqdn = "opti.lan"
+mailto = "root@opti.lan"
+timezone = "America/New_York"
+root-password-hashed = "@ROOT_HASH@"
+root-ssh-keys = [
+    "@SSH_KEY@"
+]
+# Stop on an error instead of rebooting: opti has a screen, and a reboot would only start
+# the installer again.
+reboot-on-error = false
+
+[network]
+source = "from-answer"
+cidr = "192.168.1.11/24"
+dns = "192.168.1.10"
+gateway = "192.168.1.1"
+# the onboard NIC (eno1), by MAC 34:17:eb:d1:eb:f8
+filter.ID_NET_NAME_MAC = "*3417ebd1ebf8"
+
+[disk-setup]
+filesystem = "zfs"
+zfs.raid = "raid0"
+# Use 450 GB of the Hitachi's 596 GB. The Seagate (466 GB) joins later as a mirror of this
+# disk, and a mirror cannot take a disk smaller than the space already in use.
+zfs.hdsize = 450
+filter.ID_SERIAL_SHORT = "110926J2380053CXKRHC"

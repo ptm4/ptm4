@@ -14,7 +14,9 @@ module "vm" {
   memory_mb = 768
   disk_gb   = 8
   tags      = ["monitoring"]
-  protect   = true # holds Kuma's monitors and history: Proxmox refuses to delete this VM
+  # protect = true belongs here once Kuma's monitors and history have been moved in from the
+  # old laptop. Until then the VM is empty and may be rebuilt, so it is off.
+  protect = false
 }
 
 output "ip" {

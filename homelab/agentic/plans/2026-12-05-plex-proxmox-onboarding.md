@@ -1191,3 +1191,11 @@ Format: `YYYY-MM-DD WP<n> <who>: <what was done>. Deviations: <none | what and w
   of things without a VM folder. Module range is now 200 to 253. The hypervisor name is no
   longer written in any .tf file: `run.sh` exports `TF_VAR_host`, `shared/versions.tf` declares
   `variable "host"`, and every main.tf passes `node = var.host`.
+- 2026-12-06 VM IDs FOLLOW THE ADDRESS (Peter: "lets keep the IDs in line with the IPs"). VMID is
+  now `ip_last` itself, not 100 + ip_last: `192.168.1.200` is VM 200. This replaces the VMID rule
+  in decision 4 and in the entries above. The module derives the ID from `ip_last`, so the two
+  can never differ. Changing the ID of an existing VM means rebuilding it: `ntfy` (300 -> 200)
+  and `kuma` (301 -> 201) were still empty, so each is rebuilt by a manual run of "Deploy plex
+  guests" with its name and DESTROY. `kuma` has `protect = false` until its data is moved in.
+  `run.sh` now lifts Proxmox's protection flag before a DESTROY-confirmed replace when the repo
+  no longer asks for protection (a VM the repo still protects is never deleted).

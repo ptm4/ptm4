@@ -201,11 +201,28 @@ if [ "$deletes" != 0 ] && [ "${ALLOW_DESTROY:-}" != DESTROY ]; then
   exit 3
 fi
 
+# A VM marked protected cannot be deleted, and a plan that REPLACES a VM cannot switch its
+# protection off first (the flag would only change on the new VM). So when this run is
+# allowed to delete (DESTROY was given) and the repo no longer asks for protection on a VM
+# the plan replaces, the flag is lifted here, just before the apply. A VM the repo still
+# protects is left alone, and Proxmox then refuses to delete it.
+unprotect=""
+if [ "$deletes" != 0 ]; then
+  unprotect=$(tofu show -json "$plan" | jq -r '.resource_changes[]? | select(.type == "proxmox_virtual_environment_vm") | select(.change.actions | index("delete")) | select(.change.before.protection == true) | select(.change.after != null and .change.after.protection == false) | .change.before.vm_id')
+fi
+
 if [ "$mode" = plan ]; then
+  for id in $unprotect; do note "an apply would first lift the protection of VM $id (protect is off in the repo) so it can be replaced"; done
   if [ "$orphan" = 0 ] && [ -f "$dep/app/compose.yaml" ]; then note "an apply would also copy app/ into the VM and run docker compose up -d"; fi
   note "dry run only, nothing applied"
   exit 0
 fi
+
+for id in $unprotect; do
+  [[ "$id" =~ ^[0-9]+$ ]] || err "unexpected VM id '$id' in the plan"
+  note "VM $id is protected on the host but protect is off in the repo: lifting protection so it can be replaced"
+  sudo qm set "$id" --protection 0 >/dev/null
+done
 
 if [ "$orphan" = 0 ] && [ "$name" != base ]; then
   # Install the cloud-init snippet, with plex's guest key filled in where the file asks for it.

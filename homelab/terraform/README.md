@@ -77,6 +77,10 @@ without touching the VM itself. So the repo is the only place a container is def
 - A change to `template/` deploys nothing.
 - A plan that deletes or replaces something is refused. To apply it, run the workflow by hand,
   name that ONE deployment and type `DESTROY`. `DESTROY` is ignored for "all".
+- A VM with `protect = true` is never deleted or rebuilt, not even with `DESTROY`: Proxmox
+  refuses. To rebuild or remove it, set `protect = false` in its `main.tf` first. If the
+  same push also rebuilds the VM, the `DESTROY` run lifts the flag itself, because the repo
+  no longer asks for it.
 - Deleting a folder does **not** delete the VM; the run prints a warning. To remove the VM,
   run the workflow by hand with the folder's name and `DESTROY`. With the folder gone, that
   destroys everything in that deployment's state and then removes its state file.
@@ -93,7 +97,8 @@ and Ubuntu.
 
 - VM name = folder name = `hostname` in `cloud-init.yaml`.
 - Address `192.168.1.<ip_last>`, `ip_last` 200 to 253, unique across all hosts.
-- VMID = 100 + `ip_last`. MAC = `BC:24:11:00:01:<ip_last in hex>`.
+- VMID = `ip_last`: the ID shown in Proxmox is the last number of the address
+  (`192.168.1.200` is VM 200). MAC = `BC:24:11:00:01:<ip_last in hex>`.
 - Folders whose name starts with `_` are skipped.
 - A folder with `app/` must have `app/compose.yaml`, the `__PLEX_DEPLOY_KEY__` line and the
   Docker install (the `install-docker` part of the template) in `cloud-init.yaml`.
