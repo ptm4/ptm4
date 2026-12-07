@@ -1,0 +1,34 @@
+# The container of the seerr VM. run.sh copies this folder to /opt/app in the VM and runs
+# `docker compose up -d --remove-orphans` there on every push that touches it.
+# Data lives outside /opt/app, under /srv/data, so a new copy of this folder never touches it.
+name: seerr
+
+services:
+  # Seerr (Jellyseerr's successor): media requests. http://192.168.1.214:5055
+  # Moved from opti's shared compose file, same pinned version. Its settings and request
+  # history are the old Docker volume compose_seerr_config on pool red
+  # (/var/lib/docker/volumes/compose_seerr_config/_data on the old opti); copy that into
+  # /srv/data/seerr before the first start, or Seerr comes up as a fresh install.
+  # It talks to Jellyfin, Sonarr and Radarr by their own addresses, set in its UI.
+  seerr:
+    image: seerr/seerr:v3.4.1
+    container_name: seerr
+    init: true
+    environment:
+      - TZ=America/New_York
+    volumes:
+      - /srv/data/seerr:/app/config
+    ports:
+      - 5055:5055
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5055/api/v1/settings/public"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 768m
+    restart: unless-stopped
