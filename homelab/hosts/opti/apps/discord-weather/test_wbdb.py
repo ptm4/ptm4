@@ -64,6 +64,7 @@ class WBDBTests(unittest.TestCase):
                         patch.object(bot, "VOICE_PATH", str(folder / "voice.json")),
                         patch.object(bot, "NOTICES_PATH", str(folder / "notices.json")),
                         patch.object(bot, "CONFIG_PATH", str(folder / "config.json")),
+                        patch.object(bot, "DATA_DIR", str(folder)),
                         patch.object(mr, "anthropic", object()),
                         # each test file loads its own copy of the bot; log calls into this one
                         patch.object(mr, "CALL_HOOK", bot.record_call)]
