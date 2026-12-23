@@ -399,6 +399,37 @@ services:
     networks:
       - internal
 
+  # ── File transfer ────────────────────────────────────────────────────────────
+  # Syncthing: sends ONE folder from the pool to a device outside the LAN, peer to
+  # peer and TLS-encrypted. Opt-in: profile "syncthing", and the deploy starts it only
+  # when SYNCTHING_SHARE_DIR is set in /srv/docker/compose/.env (the folder path stays
+  # out of the repo). Setup and teardown: apps/syncthing/README.md.
+  #   - the share is mounted READ-ONLY: whatever the far side does, nothing on red can
+  #     be changed or deleted (red has no second copy)
+  #   - host networking, so QUIC hole punching can reach a direct connection instead
+  #     of a slow public relay. No port is opened: every connection is dialed outward,
+  #     and ufw only admits 192.168.1.0/24, so even a UPnP mapping would be inert
+  #   - GUI on loopback only: `ssh -L 8384:127.0.0.1:8384 opti`, then localhost:8384
+  syncthing:
+    image: syncthing/syncthing:2.1.7@sha256:2b71da7c0d0a91a6ae5285ad079226fecc0a365d08b27720e1f7037b018f7546
+    container_name: syncthing
+    profiles: ["syncthing"]
+    hostname: opti
+    network_mode: host
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TZ: "America/New_York"
+      PUID: "1000"   # ptm:users, the owner of everything under /srv/red/fs
+      PGID: "100"
+      STGUIADDRESS: "127.0.0.1:8384"
+    volumes:
+      - syncthing_state:/var/syncthing
+      - ${SYNCTHING_SHARE_DIR:-./syncthing/nothing-shared}:/share:ro
+    mem_limit: 1g
+    cpus: 2
+
   # Root Cockpit sessions: private gateways, never publish port 9090.
   cockpit-opti:
     build: ./cockpit-gw
@@ -473,3 +504,4 @@ volumes:
   hltvapi_data:
   arch_data:
   seerr_config:
+  syncthing_state:

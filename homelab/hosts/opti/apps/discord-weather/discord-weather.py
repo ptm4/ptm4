@@ -14,6 +14,7 @@ Modes:
   --once      build + post the report now, then exit
   --dry-run   build + print the payload, no post, then exit
 """
+import contextlib
 import json
 import os
 import re
@@ -22,7 +23,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 from weather_context import feels_emoji
@@ -86,11 +87,12 @@ DEFAULT_CONFIG = {
     "active_profile": "",
     # model-written replies, morning line and learning (model_reply.py, wbdb.py);
     # off unless a profile turns it on
-    "claude": {"enabled": False, "model": "claude-haiku-5-5", "effort": "medium", "daily_cap": 150,
+    "claude": {"enabled": False, "model": "claude-opus-5-6", "effort": "medium", "daily_cap": 150,
                "daily_tokens": 400000, "max_tokens": 4096, "history": 15,
                "morning": False, "morning_effort": "medium", "morning_history": 150,
                "memory": False, "memory_skip_channels": [],
-               "learn_model": "claude-haiku-5-5", "learn_batch": False},
+               "learn_model": "claude-haiku-5-5", "learn_batch": False,
+               "monthly_credit": 100},
     "locations": [
         {"name": "Bellerose, NY", "lat": 40.7328, "lon": -73.7178},
         {"name": "Kew Gardens, NY", "lat": 40.7143, "lon": -73.8310},
@@ -496,10 +498,16 @@ def post_report(cfg):
 
 def _post_report(cfg):
     payload, failed, witty_entry = build_payload(cfg, morning=True)
+    note = budget_notice(cfg)
+    if note and len(payload.get("content", "")) + len(note[1]) < 2000:
+        payload["content"] = with_notice(payload.get("content", ""), note)
+    else:
+        note = None
     try:
         deliver(cfg, payload)
     except RuntimeError as e:
         return False, str(e)
+    notice_sent(note)
     if witty_entry and _witty:
         try:
             _witty.commit(witty_entry)
@@ -714,11 +722,13 @@ def chat_line(author_id, author_name, text, is_bot=False, me="WB", bot_author=Fa
     return f"{who}: {body[:300]}"
 
 
-def model_answer(cfg, user_id, author_name, text, kind, recent, replied_to="", mentioned=(), own_id=""):
+def model_answer(cfg, user_id, author_name, text, kind, recent, replied_to="", mentioned=(), own_id="",
+                 overheard=False):
     """WB's reply to a ping, written by the model, or None. The prompt carries
-    WB's notes on itself, the group, the asker and anyone mentioned (WBdb), the
-    recent chat, the message being replied to, WB's last few replies, weather
-    numbers only for a weather ask, and the message itself last."""
+    the notes on the group, the asker and anyone mentioned (WBdb), the recent
+    chat, the message being replied to, WB's last replies, weather numbers only
+    for a weather ask, a random lean, and the message itself last. `overheard`:
+    they said WB's name without tagging it, so the model may pass (None)."""
     if not (model_reply and witty_messages):
         return None
     roster = sorted(n for n in witty_messages.PINGS if n.startswith("@"))
@@ -729,17 +739,17 @@ def model_answer(cfg, user_id, author_name, text, kind, recent, replied_to="", m
     body = re.sub(r"<@!?(\d+)>", lambda m: handle_of(m.group(1), "@someone"), body)
     message = witty_messages.redact(re.sub(r"\s+", " ", body).strip())
     asker = handle_of(user_id, "@" + str(author_name))
-    self_notes = group_notes = ""
+    group_notes = ""
     people, own_recent = [], []
     db = memory_db() if memory_on(cfg) else None
     if db:
         try:
-            self_notes, group_notes = db.profile("self")["notes"], db.profile("group")["notes"]
+            group_notes = db.profile("group")["notes"]
             for uid in dict.fromkeys([str(user_id)] + [str(m) for m in mentioned]):
                 p = db.profile(uid)
                 if p["notes"]:
                     people.append((handle_of(uid, p["handle"] or "@someone"), p["notes"]))
-            own_recent = db.recent_replies(5)
+            own_recent = db.recent_replies(OWN_RECENT, since=voice_since())
         except Exception as e:
             log(f"wbdb: profiles unavailable ({e})")
     facts = None
@@ -748,14 +758,103 @@ def model_answer(cfg, user_id, author_name, text, kind, recent, replied_to="", m
     elif kind == "full":
         facts = [reply_facts(cfg, user_id, l) for l in cfg["locations"]]
     system, user = model_reply.build_chat_prompt(
-        witty_messages.BRIEF, roster, recent, asker, message, self_notes, group_notes, people,
-        replied_to, own_recent, facts)
+        witty_messages.BRIEF, roster, recent, asker, message, group_notes, people, replied_to, own_recent,
+        facts, model_reply.pick_lean() if kind == "chat" else "", overheard)
     raw = model_reply.ask(cfg, system, user, log=log, job=kind)
+    if overheard and model_reply.is_pass(raw):
+        return None
     line = model_reply.clean_line(raw, witty_messages.PINGS.values()) if raw else ""
     if line and witty_messages.forgotten(line):
         log("claude: reply named a forgotten term; not sending it")
         return None
     return witty_messages.apply_pings(line) if line else None
+
+
+# ── the one-time voice change ────────────────────────────────────────────────
+# When model_reply.VOICE goes up, the first start of the new build saves a full
+# copy of WBdb, drops what the old voice wrote (notes on itself and the group,
+# ready-made lines) and moves a config still on the old default chat model to
+# the current one. VOICE_PATH records it, so it runs once; a model picked in the
+# config afterwards stays. Old replies and morning lines are kept, but no longer
+# shown to the model.
+VOICE_PATH = os.path.join(DATA_DIR, "voice.json")
+OLD_CHAT_MODEL = "claude-haiku-5-5"
+OWN_RECENT = 10     # WB's last replies shown to it, so it doesn't repeat itself
+
+
+def voice_since():
+    """UTC time the current voice started, or '' if the change hasn't run."""
+    return str(read_json(VOICE_PATH, {}).get("since") or "")
+
+
+def voice_upgrade(cfg):
+    """Run the change above if it is due. Nothing is deleted unless the copy was
+    saved; on any failure it is tried again at the next memory pass or start.
+    Returns True when it ran."""
+    if not model_reply or read_json(VOICE_PATH, {}).get("voice", 1) >= model_reply.VOICE:
+        return False
+    try:
+        copy = ""
+        if memory_on(cfg):
+            db = memory_db()
+            if not db:
+                raise RuntimeError(_wb["error"] or "WBdb unavailable")
+            copy = db.wipe_voice(WBDB_BACKUP_DIR, f"wb-before-voice-{model_reply.VOICE}.sqlite")
+        with _lock:
+            fresh = load_config()
+            blocks = [fresh.get("claude")] + [p.get("claude") for p in (fresh.get("profiles") or {}).values()]
+            moved = [b for b in blocks if b and b.get("model") == OLD_CHAT_MODEL]
+            for b in moved:
+                b["model"] = model_reply.DEFAULTS["model"]
+            if moved:
+                save_config(fresh)
+        write_json(VOICE_PATH, {"voice": model_reply.VOICE, "copy": copy,
+                                "since": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        log(f"voice: now version {model_reply.VOICE}; old notes and lines dropped"
+            + (f" (copy: {copy})" if copy else "") + (f"; chat model {OLD_CHAT_MODEL} -> "
+                                                      f"{model_reply.DEFAULTS['model']}" if moved else ""))
+        return True
+    except Exception as e:
+        log(f"voice: change not done, will try again ({e})")
+        return False
+
+
+# ── the "running out" footnote ───────────────────────────────────────────────
+NOTICES_PATH = os.path.join(DATA_DIR, "notices.json")   # {key: local date last shown}
+
+
+def budget_notice(cfg):
+    """(key, footnote, today) if WB is out of budget or close and hasn't said so
+    lately (model_reply.notice), else None."""
+    if not model_reply or not model_reply.settings(cfg)["enabled"]:
+        return None
+    try:
+        db = memory_db() if memory_on(cfg) else None
+        due = model_reply.notice(cfg, db.spend() if db else 0.0)
+        if not due:
+            return None
+        key, every, text = due
+        last = read_json(NOTICES_PATH, {}).get(key)
+        today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+        if last and (today - datetime.fromisoformat(last).date()).days < every:
+            return None
+        return key, text, today.isoformat()
+    except Exception as e:   # a footnote must never cost a post or a reply
+        log(f"budget notice skipped: {e}")
+        return None
+
+
+def with_notice(content, note):
+    return "\n".join(filter(None, (content, note[1]))) if note else content
+
+
+def notice_sent(note):
+    """Record a footnote once the message carrying it is posted."""
+    if note:
+        try:
+            write_json(NOTICES_PATH, {**read_json(NOTICES_PATH, {}), note[0]: note[2]})
+        except OSError as e:
+            log(f"budget notice not recorded: {e}")
 
 
 NAG_INTERVAL = 600   # one "slow down" line per person per 10 min; the rest are ignored
@@ -927,11 +1026,10 @@ def morning_line(cfg, observations, context, today):
         chat, cursors = [], {}
     weather = [f"{town_of(loc)}: high {fc['hi']:.0f}°F, low {fc['lo']:.0f}°F, feels like {fc['feels']:.0f}°F, "
                f"{str(fc['cond']).lower()}, rain {fc['rain']:.0f}%" for loc, fc in observations if fc]
-    recent = [e.get("line", "") for e in read_jsonl(MORNING_LOG_PATH)]
+    recent = [e.get("line", "") for e in read_jsonl(MORNING_LOG_PATH) if e.get("voice") == model_reply.VOICE]
     roster = sorted(n for n in witty_messages.PINGS if n.startswith("@"))
-    self_notes, group_notes = memory_notes(cfg)
     system, user = model_reply.build_morning_prompt(witty_messages.BRIEF, roster, chat, weather,
-                                                    describe_event(context), recent, self_notes, group_notes)
+                                                    describe_event(context), recent, group_notes(cfg))
     raw = model_reply.ask(cfg, system, user, log=log, job="morning", effort=s["morning_effort"],
                           timeout=model_reply.SLOW_TIMEOUT, retries=model_reply.SLOW_RETRIES,
                           max_tokens=max(s["max_tokens"], 2048))
@@ -952,9 +1050,9 @@ def morning_line(cfg, observations, context, today):
 # memory_skip_channels and any that answer 403) forward from the moment it first
 # sees each one: there is no history import, it gets to know the group day by
 # day. Every LEARN_HOUR it has the model update its notes on each person who
-# posted that day, on the group, and on itself (what landed: the reactions on its
-# replies), then writes a fresh set of limit/pester lines in its current voice.
-# Profiles start from a private seed file (SEED_PATH, loaded once). Anything
+# posted that day and on the group: neutral facts from what people said, never
+# from what WB said. Once a week it writes a fresh set of limit/pester lines.
+# People start from a private seed file (SEED_PATH, loaded once). Anything
 # naming the persona's "forget" list is never stored and is purged if it was.
 # A nightly copy goes to WBDB_BACKUP_DIR.
 WBDB_PATH = os.path.join(DATA_DIR, "wb.sqlite")
@@ -991,14 +1089,14 @@ def memory_db():
         return _wb["db"]
 
 
-def memory_notes(cfg):
-    """(self notes, group notes) for the morning line, or ('', '')."""
+def group_notes(cfg):
+    """The notes on the group for the morning line, or ''."""
     db = memory_db() if memory_on(cfg) else None
     try:
-        return (db.profile("self")["notes"], db.profile("group")["notes"]) if db else ("", "")
+        return db.profile("group")["notes"] if db else ""
     except Exception as e:
         log(f"wbdb: notes read failed: {e}")
-        return "", ""
+        return ""
 
 
 def memory_channels(cfg):
@@ -1101,26 +1199,40 @@ def learn_ok(cfg):
 
 def _ask_notes(cfg, system, user, job):
     raw = model_reply.ask(cfg, system, user, log=log, job=job, effort="low", max_tokens=3000,
-                          timeout=model_reply.SLOW_TIMEOUT, retries=model_reply.SLOW_RETRIES)
+                          model=model_reply.settings(cfg)["learn_model"], timeout=model_reply.SLOW_TIMEOUT, retries=model_reply.SLOW_RETRIES)
     if not raw:
         return None
     return "\n".join(l for l in raw.strip().splitlines() if not is_forgotten(l))
 
 
-def _reactions(p):
-    counts = json.loads(p.get("reactions") or "{}")
-    return (" [reactions: " + " ".join(f"{e}x{n}" for e, n in counts.items()) + "]") if counts else ""
+LINES_EVERY = 7 * 86400   # WB's ready-made lines are rewritten weekly, not nightly
+
+
+def lines_due(db):
+    return time.time() - float(db.get_meta("lines_at") or 0) >= LINES_EVERY
+
+
+def save_lines(db, raw):
+    """Keep the usable limit/pester lines from the model's answer."""
+    saved = 0
+    for kind, texts in model_reply.parse_lines(raw).items():
+        texts = [t for t in texts if "{name}" in t and not is_forgotten(t)]
+        if texts:
+            db.set_lines(kind, texts)
+            saved += len(texts)
+    if saved:
+        db.set_meta("lines_at", time.time())
 
 
 def learn(db, cfg):
-    """The nightly pass: update each active person's notes, the group's, WB's
-    own, and its ready-made lines. Messages and pings it used are marked so the
+    """The nightly pass: update each active person's notes and the group's, on
+    learn_model, and once a week WB's ready-made lines, on the chat model. Bot
+    posts, WB's own included, are never learned from. Messages and pings it used are marked so the
     next night starts where this one stopped; only what it got through is
     marked, so a pass cut short by the budget picks up the rest tomorrow.
     Returns calls made."""
     msgs = db.unlearned(5000)
     pings = db.unlearned_pings()
-    brief = witty_messages.BRIEF if witty_messages else ""
     roster = sorted(n for n in (witty_messages.PINGS if witty_messages else {}) if n.startswith("@"))
     own = bot_user_id()
     by_person = {}
@@ -1129,7 +1241,7 @@ def learn(db, cfg):
             by_person.setdefault(r["author_id"], []).append(r)
     asks = {}
     for p in pings:
-        asks.setdefault(p["author_id"], []).append(f"{p['text']} -> {p['reply'] or '(no reply)'}{_reactions(p)}")
+        asks.setdefault(p["author_id"], []).append(p["text"])
     calls, done_msgs, done_pings = 0, [], []
     people = sorted(set(by_person) | set(asks), key=lambda u: -len(by_person.get(u, [])))
     for uid in people:
@@ -1142,37 +1254,27 @@ def learn(db, cfg):
         prof = db.profile(uid)
         handle = handle_of(uid, rows[-1]["author"] if rows else prof["handle"] or "@someone")
         notes = _ask_notes(cfg, *model_reply.build_person_prompt(
-            brief, handle, prof["notes"], [row_line(r, own) for r in rows][-300:], asks.get(uid, [])[-20:]), job="learn_person")
+            handle, prof["notes"], [row_line(r, own) for r in rows][-300:], asks.get(uid, [])[-20:]), job="learn_person")
         calls += 1
         if notes is None:
             break
         db.set_profile(uid, notes, handle)
         done_msgs += [r["id"] for r in rows]
         done_pings += [p["message_id"] for p in pings if p["author_id"] == uid]
-    if msgs and learn_ok(cfg):
+    said = [r for r in msgs if not r["is_bot"]]
+    if said and learn_ok(cfg):
         notes = _ask_notes(cfg, *model_reply.build_group_prompt(
-            brief, roster, db.profile("group")["notes"],
-            [channel_tag(r["channel_id"]) + row_line(r, own) for r in msgs][-400:]), job="learn_group")
+            roster, db.profile("group")["notes"],
+            [channel_tag(r["channel_id"]) + row_line(r, own) for r in said][-400:]), job="learn_group")
         calls += 1
         if notes is not None:
             db.set_profile("group", notes)
-    if pings and learn_ok(cfg):
-        exchanges = [f"{p['author']}: {p['text']} -> you: {p['reply'] or '(no reply)'}{_reactions(p)}"
-                     for p in pings][-60:]
-        notes = _ask_notes(cfg, *model_reply.build_self_prompt(brief, db.profile("self")["notes"], exchanges), job="learn_self")
-        calls += 1
-        if notes is not None:
-            db.set_profile("self", notes)
-    if learn_ok(cfg):
-        raw = model_reply.ask(cfg, *model_reply.build_lines_prompt(
-            brief, db.profile("self")["notes"], db.profile("group")["notes"]),
+    if lines_due(db) and learn_ok(cfg):
+        save_lines(db, model_reply.ask(
+            cfg, *model_reply.build_lines_prompt(witty_messages.BRIEF if witty_messages else ""),
             log=log, job="lines", effort="low", max_tokens=2000, timeout=model_reply.SLOW_TIMEOUT,
-            retries=model_reply.SLOW_RETRIES)
+            retries=model_reply.SLOW_RETRIES))
         calls += 1
-        for kind, texts in model_reply.parse_lines(raw).items():
-            texts = [t for t in texts if "{name}" in t and not is_forgotten(t)]
-            if texts:
-                db.set_lines(kind, texts)
     db.mark_learned(done_msgs + [r["id"] for r in msgs if r["is_bot"]], done_pings)
     db.prune()
     log(f"wbdb: learned from {len(done_msgs)} message(s) and {len(done_pings)} ping(s) in {calls} call(s)")
@@ -1180,23 +1282,21 @@ def learn(db, cfg):
 
 
 # ── nightly notes through the Message Batches API (learn_batch: true) ───────────
-# The same notes jobs as learn(), sent as one batch on learn_model (half price,
-# usually back within the hour). memory_pass submits at LEARN_HOUR and collects
-# on later passes. The morning post never waits: until results land WB uses the
-# notes it has. Any job that errors, expires, is refused or is still pending at
-# BATCH_DEADLINE (local) runs on the regular path (ask(), the chat model)
-# instead. Messages and pings are marked learned only once their notes are saved.
+# The same jobs as learn(), sent as one batch (half price, usually back within
+# the hour). memory_pass submits at LEARN_HOUR and collects on later passes. The
+# morning post never waits: until results land WB uses the notes it has. Any job
+# that errors, expires, is refused or is still pending at BATCH_DEADLINE (local)
+# runs on the regular path (ask()) instead. Messages and pings are marked learned only once their notes are saved.
 BATCH_DEADLINE = (6, 30)
 BATCH_MAX_AGE = 4 * 3600
 
 
 def learn_jobs(db, cfg):
     """Tonight's notes jobs, same selection and prompts as learn(), as
-    {custom_id: {"job", "subject", "handle", "system", "user", "max_tokens", "msgs", "pings"}},
+    {custom_id: {"job", "subject", "handle", "model", "system", "user", "max_tokens", "msgs", "pings"}},
     plus the ids learned with no call (quiet people, WB's own posts)."""
     msgs = db.unlearned(5000)
     pings = db.unlearned_pings()
-    brief = witty_messages.BRIEF if witty_messages else ""
     roster = sorted(n for n in (witty_messages.PINGS if witty_messages else {}) if n.startswith("@"))
     own = bot_user_id()
     by_person, asks = {}, {}
@@ -1204,7 +1304,8 @@ def learn_jobs(db, cfg):
         if not r["is_bot"]:
             by_person.setdefault(r["author_id"], []).append(r)
     for p in pings:
-        asks.setdefault(p["author_id"], []).append(f"{p['text']} -> {p['reply'] or '(no reply)'}{_reactions(p)}")
+        asks.setdefault(p["author_id"], []).append(p["text"])
+    s = model_reply.settings(cfg)
     jobs, free = {}, [r["id"] for r in msgs if r["is_bot"]]
     for uid in sorted(set(by_person) | set(asks), key=lambda u: -len(by_person.get(u, []))):
         rows = by_person.get(uid, [])
@@ -1214,35 +1315,28 @@ def learn_jobs(db, cfg):
         prof = db.profile(uid)
         handle = handle_of(uid, rows[-1]["author"] if rows else prof["handle"] or "@someone")
         system, user = model_reply.build_person_prompt(
-            brief, handle, prof["notes"], [row_line(r, own) for r in rows][-300:], asks.get(uid, [])[-20:])
-        jobs[f"p-{uid}"] = {"job": "learn_person", "subject": uid, "handle": handle, "system": system,
-                            "user": user, "max_tokens": 3000, "msgs": [r["id"] for r in rows],
+            handle, prof["notes"], [row_line(r, own) for r in rows][-300:], asks.get(uid, [])[-20:])
+        jobs[f"p-{uid}"] = {"job": "learn_person", "subject": uid, "handle": handle, "model": s["learn_model"],
+                            "system": system, "user": user, "max_tokens": 3000, "msgs": [r["id"] for r in rows],
                             "pings": [p["message_id"] for p in pings if p["author_id"] == uid]}
-    if msgs:
+    said = [r for r in msgs if not r["is_bot"]]
+    if said:
         system, user = model_reply.build_group_prompt(
-            brief, roster, db.profile("group")["notes"],
-            [channel_tag(r["channel_id"]) + row_line(r, own) for r in msgs][-400:])
-        jobs["group"] = {"job": "learn_group", "subject": "group", "system": system, "user": user,
-                         "max_tokens": 3000, "msgs": [], "pings": []}
-    if pings:
-        exchanges = [f"{p['author']}: {p['text']} -> you: {p['reply'] or '(no reply)'}{_reactions(p)}"
-                     for p in pings][-60:]
-        system, user = model_reply.build_self_prompt(brief, db.profile("self")["notes"], exchanges)
-        jobs["self"] = {"job": "learn_self", "subject": "self", "system": system, "user": user,
-                        "max_tokens": 3000, "msgs": [], "pings": []}
-    system, user = model_reply.build_lines_prompt(brief, db.profile("self")["notes"], db.profile("group")["notes"])
-    jobs["lines"] = {"job": "lines", "subject": "lines", "system": system, "user": user,
-                     "max_tokens": 2000, "msgs": [], "pings": []}
+            roster, db.profile("group")["notes"],
+            [channel_tag(r["channel_id"]) + row_line(r, own) for r in said][-400:])
+        jobs["group"] = {"job": "learn_group", "subject": "group", "model": s["learn_model"], "system": system,
+                         "user": user, "max_tokens": 3000, "msgs": [], "pings": []}
+    if lines_due(db):
+        system, user = model_reply.build_lines_prompt(witty_messages.BRIEF if witty_messages else "")
+        jobs["lines"] = {"job": "lines", "subject": "lines", "model": s["model"], "system": system, "user": user,
+                         "max_tokens": 2000, "msgs": [], "pings": []}
     return jobs, free
 
 
 def apply_learned(db, job, text):
     """Save one job's answer: a profile, or the ready-made lines."""
     if job["job"] == "lines":
-        for kind, texts in model_reply.parse_lines(text).items():
-            texts = [t for t in texts if "{name}" in t and not is_forgotten(t)]
-            if texts:
-                db.set_lines(kind, texts)
+        save_lines(db, text)
         return
     notes = "\n".join(l for l in text.strip().splitlines() if not is_forgotten(l))
     db.set_profile(job["subject"], notes, job.get("handle"))
@@ -1255,15 +1349,16 @@ def learn_submit(db, cfg):
         return 0
     jobs, free = learn_jobs(db, cfg)
     db.mark_learned(free)
-    s = model_reply.settings(cfg)
+    if not jobs:
+        return 0
     try:
         batch_id = model_reply.batch_submit([model_reply.batch_request(
-            cid, s["learn_model"], j["system"], j["user"], j["max_tokens"]) for cid, j in jobs.items()])
+            cid, j["model"], j["system"], j["user"], j["max_tokens"]) for cid, j in jobs.items()])
     except Exception as e:   # the batch endpoint is down: learn the regular way tonight
         log(f"wbdb: batch submit failed ({e}); learning without it")
         return learn(db, cfg)
     db.set_meta("learn_batch", json.dumps({"id": batch_id, "submitted": time.time(), "jobs": jobs}))
-    log(f"wbdb: submitted {len(jobs)} notes job(s) as batch {batch_id} on {s['learn_model']}")
+    log(f"wbdb: submitted {len(jobs)} notes job(s) as batch {batch_id}")
     return len(jobs)
 
 
@@ -1309,7 +1404,7 @@ def learn_collect(db, cfg, now=None):
         job = pending["jobs"][cid]
         if not learn_ok(cfg):
             break
-        text = model_reply.ask(cfg, job["system"], job["user"], log=log, job=job["job"], effort="low",
+        text = model_reply.ask(cfg, job["system"], job["user"], log=log, job=job["job"], effort="low", model=job["model"],
                                max_tokens=job["max_tokens"], timeout=model_reply.SLOW_TIMEOUT,
                                retries=model_reply.SLOW_RETRIES)
         if text:
@@ -1345,6 +1440,7 @@ def memory_pass(cfg):
     db = memory_db()
     if not db or not BOT_TOKEN:
         return
+    voice_upgrade(cfg)   # normally done at start; a failed one is retried here
     load_seed(db)
     if witty_messages and (witty_messages.FORGET["terms"] or witty_messages.FORGET["user_ids"]):
         gone = db.purge(lambda t: is_forgotten(t), witty_messages.FORGET["user_ids"])
@@ -1437,7 +1533,8 @@ def commit_morning(entry):
         cursors = read_json(CHAT_CURSOR_PATH, {})
         cursors.update(entry.get("cursors") or {})
         write_json(CHAT_CURSOR_PATH, cursors)
-        lines = read_jsonl(MORNING_LOG_PATH) + [{"date": entry.get("date"), "line": entry.get("line")}]
+        lines = read_jsonl(MORNING_LOG_PATH) + [{"date": entry.get("date"), "line": entry.get("line"),
+                                                 "voice": model_reply.VOICE if model_reply else None}]
         tmp = MORNING_LOG_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             for e in lines[-MORNING_LOG_MAX:]:
@@ -1467,6 +1564,15 @@ def addressed(msg, me):
     return getattr(getattr(ref, "author", None), "id", None) == me.id
 
 
+NAME_RE = r"(?<![\w@#:/.-])(wb|weather[ -]?bot)(?![\w:/-])"
+
+
+def named(msg):
+    """True if the message says WB's name without tagging it. Only a hint: "wb"
+    also means welcome back, so the model decides whether it was meant."""
+    return bool(re.search(NAME_RE, re.sub(r"<[^>]*>", " ", msg.content or ""), re.I))
+
+
 def in_scope(cfg, msg):
     """Only the configured server (and channels, if listed) get answers, so a
     test-server profile can't leak replies into the live one or vice versa."""
@@ -1477,10 +1583,10 @@ def in_scope(cfg, msg):
     return not chans or str(msg.channel.id) in chans
 
 
-def throttled(user_id, channel_id, now=None):
+def throttled(user_id, channel_id, now=None, record=True):
     """Why this ping should be ignored, or False: "cooldown" if the asker pinged
     again inside the per-person cooldown, "burst" if the channel has hit its
-    cap. Records the reply otherwise."""
+    cap. Records the reply otherwise, unless record is False (just checking)."""
     now = time.monotonic() if now is None else now
     if now - _last_reply.get(user_id, -REPLY_COOLDOWN) < REPLY_COOLDOWN:
         return "cooldown"
@@ -1488,6 +1594,8 @@ def throttled(user_id, channel_id, now=None):
     if len(recent) >= BURST_LIMIT:
         _burst[channel_id] = recent
         return "burst"
+    if not record:
+        return False
     recent.append(now)
     _burst[channel_id] = recent
     _last_reply[user_id] = now
@@ -1599,12 +1707,19 @@ def run_gateway():
 
     @client.event
     async def on_message(msg):
-        if msg.author.bot or client.user is None or not addressed(msg, client.user):
+        if msg.author.bot or client.user is None:
+            return
+        # said WB's name without tagging it: answer if it was meant for WB, and
+        # otherwise leave no trace (no typing, no reaction, no "slow down")
+        overheard = not addressed(msg, client.user)
+        if overheard and not named(msg):
             return
         cfg = load_config()
-        if not in_scope(cfg, msg):
+        if not in_scope(cfg, msg) or (overheard and is_forgotten(msg.content)):
             return
-        why = throttled(msg.author.id, msg.channel.id)
+        why = throttled(msg.author.id, msg.channel.id, record=not overheard)
+        if why and overheard:
+            return
         if why:
             log(f"gateway: throttled ({why}) {msg.author} in #{msg.channel}")
             if why == "cooldown" and nag_ok(msg.author.id):   # one "slow down", then silence
@@ -1619,7 +1734,7 @@ def run_gateway():
             loop = asyncio.get_running_loop()
             kind = classify_ping(msg.content)
             content, embed, source = None, None, "none"
-            async with msg.channel.typing():
+            async with contextlib.nullcontext() if overheard else msg.channel.typing():
                 if kind == "full":
                     payload, _, _ = await loop.run_in_executor(None, build_payload, cfg)
                     embed = payload["embeds"][0]
@@ -1644,25 +1759,37 @@ def run_gateway():
                     mentioned = [u.id for u in msg.mentions if not u.bot]
                     content = await loop.run_in_executor(
                         None, model_answer, cfg, msg.author.id, msg.author.display_name, msg.content, kind,
-                        recent, replied_to, mentioned, str(client.user.id))
+                        recent, replied_to, mentioned, str(client.user.id), overheard)
                     source = "claude" if content else source
-                    if not content and model_reply.spent(cfg):   # this very call ran out of budget or credit
-                        how = "limit"
-                if how == "limit":
+                if overheard and not content:
+                    return
+                said = content
+                if how == "model" and not content and model_reply.spent(cfg):
+                    how = "limit"   # this very call ran out of budget or credit
+                # those lines say "until tomorrow", which is wrong with no credit left
+                if how == "limit" and model_reply.spent(cfg) != "credit":
                     content = await loop.run_in_executor(None, limit_line, cfg, msg.author.id)
                     source = "limit" if content else source
                 if not content and kind == "weather":   # numbers, never a canned joke
                     content = await loop.run_in_executor(None, lambda: plain_weather(
                         f"<@{msg.author.id}>", weather_facts(cfg, msg.author.id, msg.content)))
                     source = "numbers" if content else source
+                note = None
+                if content or how == "limit":
+                    note = await loop.run_in_executor(None, budget_notice, cfg)
+                    content = with_notice(content, note)
             if not content and not embed:
                 await msg.add_reaction("💤")   # WB can't think right now; says nothing it didn't write
                 log(f"gateway: no reply for {msg.author} in #{msg.channel} ({kind}); reacted")
                 return
             sent = await msg.reply(content, embed=discord.Embed.from_dict(embed) if embed else None)
-            log(f"gateway: answered {msg.author} in #{msg.channel} ({kind}, {source})")
+            log(f"gateway: answered {msg.author} in #{msg.channel} ({kind}, {source}"
+                f"{', overheard' if overheard else ''})")
+            notice_sent(note)
+            if overheard:   # only an answered one counts toward the cooldown
+                throttled(msg.author.id, msg.channel.id)
             if source == "claude":
-                await loop.run_in_executor(None, log_exchange, cfg, msg, sent, content)
+                await loop.run_in_executor(None, log_exchange, cfg, msg, sent, said)
             if kind == "chat":
                 inbox_add({"ts": datetime.now().isoformat(timespec="seconds"), "id": str(msg.id),
                            "channel_id": str(msg.channel.id), "channel": str(msg.channel),
@@ -1888,7 +2015,7 @@ class Handler(BaseHTTPRequestHandler):
             log(f"wbdb: reset; {n} seed profile(s) loaded")
             self._send(200, {"reset": True, "seeded": n})
         elif path == "/profiles":
-            # {"subject": "<user id>|group|self", "notes": "..."}: hand-edit one profile
+            # {"subject": "<user id>|group", "notes": "..."}: hand-edit one profile
             try:
                 body = self._body()
             except ValueError:
@@ -1897,8 +2024,8 @@ class Handler(BaseHTTPRequestHandler):
             db = memory_db()
             if not db:
                 return self._send(503, {"error": _wb["error"] or "wbdb unavailable"})
-            if not (subject in ("group", "self") or subject.isdigit()) or not isinstance(notes, str):
-                return self._send(400, {"error": "need subject (user id, group or self) and notes"})
+            if not (subject == "group" or subject.isdigit()) or not isinstance(notes, str):
+                return self._send(400, {"error": "need subject (user id or group) and notes"})
             db.set_profile(subject, notes, body.get("handle"), source="edited", limit=6000)
             self._send(200, {"ok": True, "profile": db.profile(subject)})
         elif path == "/inbox/ack":
@@ -1940,6 +2067,7 @@ def main(argv):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(f"control API listening on :{API_PORT}")
     adopt_webhook_channel(load_config())  # seeds on first boot, then migrates
+    voice_upgrade(load_config())          # once per voice change, before anything can reply
     reload_persona(load_config())         # the configured persona file, not just the default path
     threading.Thread(target=run_gateway, daemon=True).start()
     threading.Thread(target=memory_loop, daemon=True).start()

@@ -61,6 +61,9 @@ class WBDBTests(unittest.TestCase):
                         patch.object(mr, "USAGE_PATH", str(folder / "usage.json")),
                         patch.object(mr, "KEY_PATH", str(folder / "key")),
                         patch.dict("os.environ", {"ANTHROPIC_API_KEY": "sk-test"}),
+                        patch.object(bot, "VOICE_PATH", str(folder / "voice.json")),
+                        patch.object(bot, "NOTICES_PATH", str(folder / "notices.json")),
+                        patch.object(bot, "CONFIG_PATH", str(folder / "config.json")),
                         patch.object(mr, "anthropic", object()),
                         # each test file loads its own copy of the bot; log calls into this one
                         patch.object(mr, "CALL_HOOK", bot.record_call)]
@@ -205,16 +208,16 @@ class WBDBTests(unittest.TestCase):
 
     # -- profiles, pings, reactions, lines ----------------------------------------
     def test_seed_loads_once_and_keeps_what_was_learned(self):
-        Path(bot.SEED_PATH).write_text(json.dumps({"group": "Murf time: estimates run double",
+        Path(bot.SEED_PATH).write_text(json.dumps({"group": "old group notes", "self": "OLD VOICE",
                                                    "people": {"2": {"handle": "@tomboe", "notes": "LIRR"},
                                                               "3": {"handle": "@antwah", "notes": "polls"}}}),
                                        encoding="utf-8")
         db = self.db()
         db.set_profile("3", "learned already", "@antwah")
-        self.assertEqual(bot.load_seed(db), 2)
+        self.assertEqual(bot.load_seed(db), 1)
         self.assertEqual(bot.load_seed(db), 0)
-        self.assertEqual((db.profile("group")["notes"], db.profile("2")["source"], db.profile("3")["notes"]),
-                         ("Murf time: estimates run double", "seed", "learned already"))
+        self.assertEqual((db.profile("group")["notes"], db.profile("self")["notes"], db.profile("2")["source"],
+                          db.profile("3")["notes"]), ("", "", "seed", "learned already"))
 
     def test_pings_reactions_and_recent_replies(self):
         db = self.db()
@@ -227,6 +230,7 @@ class WBDBTests(unittest.TestCase):
         self.assertFalse(db.react(999, "😂"))                               # not one of WB's replies
         self.assertEqual(json.loads(db.unlearned_pings()[0]["reactions"]), {"😂": 2})
         self.assertEqual(db.recent_replies(5), ["a1", "a2"])
+        self.assertEqual(db.recent_replies(5, since="2999-01-01T00:00:00+00:00"), [])   # nothing in this voice yet
 
     def test_lines_are_written_ahead_and_used_with_the_name(self):
         db = self.db()
@@ -237,10 +241,10 @@ class WBDBTests(unittest.TestCase):
         self.assertEqual(bot.limit_line(self.cfg(), "7"), "new voice, <@7>")
 
     def test_reset_reloads_the_seed_and_health_reports(self):
-        Path(bot.SEED_PATH).write_text(json.dumps({"group": "lore"}), encoding="utf-8")
+        Path(bot.SEED_PATH).write_text(json.dumps({"people": {"2": {"handle": "@tomboe", "notes": "LIRR"}}}), encoding="utf-8")
         db = self.db()
         db.add([self.row(1)])
-        db.set_profile("self", "me")
+        db.set_profile("group", "us")
         h = bot.memory_health(self.cfg())
         self.assertEqual((h["enabled"], h["messages"], h["profiles"]), (True, 1, 1))
         db.reset()
@@ -263,7 +267,7 @@ class WBDBTests(unittest.TestCase):
             calls = bot.learn(self.db(), self.cfg())
         return calls, seen
 
-    def test_learning_updates_active_people_group_self_and_lines(self):
+    def test_learning_updates_active_people_group_and_lines_from_people_only(self):
         db = self.db()
         db.add([self.row(i, f"tom {i}") for i in range(1, 6)] +
                [self.row(10, "ant once", "@antwah", "3")] +
@@ -272,16 +276,78 @@ class WBDBTests(unittest.TestCase):
         db.react(31, "😂")
         calls, seen = self.learn_with({
             "notes on @tomboe": "@tomboe: says tom a lot", "notes on @antwah": "@antwah: rates cars",
-            "on the group": "group: tom posts", "about yourself": "you: car ratings land",
+            "on the group": "group: tom posts",
             "LIMIT:": "LIMIT:\nout of words {name}\nno name line\nPESTER:\nslow down {name}"})
-        self.assertEqual(calls, 5)
+        self.assertEqual(calls, 4)
         self.assertEqual(db.profile("2")["notes"], "@tomboe: says tom a lot")
         self.assertEqual(db.profile("3")["notes"], "@antwah: rates cars")   # few messages, but a ping
         self.assertEqual(db.profile("group")["notes"], "group: tom posts")
-        self.assertEqual(db.profile("self")["notes"], "you: car ratings land")
-        self.assertIn("😂x1", next(u for u in seen if "notes on @antwah" in u))
+        self.assertIn("rate my car", next(u for u in seen if "notes on @antwah" in u))
+        self.assertFalse(any("solid 6" in u or "a bot post" in u for u in seen))   # nothing WB said
         self.assertEqual(db.line("limit"), "out of words {name}")           # lines without {name} dropped
         self.assertEqual((db.unlearned(), db.unlearned_pings()), ([], []))
+        self.assertEqual(self.learn_with({"": "notes"})[0], 0)              # lines are weekly, not nightly
+
+    def test_notes_run_on_the_learn_model_and_lines_on_the_chat_model(self):
+        self.db().add([self.row(i, f"tom {i}") for i in range(1, 6)])
+        with patch.object(mr, "ask", return_value="notes") as ask:
+            bot.learn(self.db(), self.cfg())
+        self.assertEqual({c.kwargs["job"]: c.kwargs.get("model") for c in ask.call_args_list},
+                         {"learn_person": "claude-haiku-5-5", "learn_group": "claude-haiku-5-5", "lines": None})
+
+    # -- the voice change and the footnote ----------------------------------------
+    def test_voice_change_copies_then_wipes_once_and_keeps_people(self):
+        db = self.db()
+        db.add([self.row(1)])
+        db.set_profile("self", "OLD VOICE")
+        db.set_profile("group", "OLD LORE")
+        db.set_profile("2", "LIRR", "@tomboe")
+        db.set_lines("limit", ["OLD {name}"])
+        db.log_ping(1, "10", "2", "@tomboe", "q", 2, "OLD REPLY")
+        db.conn.execute("UPDATE pings SET ts = '2026-11-01T00:00:00+00:00'")
+        old = {**mr.DEFAULTS, "enabled": True, "memory": True, "model": "claude-haiku-5-5"}
+        bot.save_config({**self.cfg(), "claude": old, "profiles": {"t": {"guild_id": "3", "claude": {
+            "model": "claude-sonnet-5-5"}}}})
+        with patch.object(bot, "WBDB_BACKUP_DIR", str(self.folder / "wb.sqlite")):   # a file: the copy fails
+            self.assertFalse(bot.voice_upgrade(bot.load_config()))
+        self.assertEqual((db.profile("self")["notes"], db.line("limit")), ("OLD VOICE", "OLD {name}"))
+        self.assertTrue(bot.voice_upgrade(bot.load_config()))
+        self.assertEqual([p["subject"] for p in db.profiles()], ["2"])
+        self.assertEqual((db.count(), db.line("limit")), (1, None))
+        self.assertEqual(db.recent_replies(5, since=bot.voice_since()), [])
+        cfg = bot.load_config()
+        self.assertEqual((cfg["claude"]["model"], cfg["profiles"]["t"]["claude"]["model"]),
+                         ("claude-opus-5-6", "claude-sonnet-5-5"))           # only the old default moves
+        copy = wbdb.WBDB(str(self.folder / "backup" / "wb-before-voice-2.sqlite"))
+        self.addCleanup(copy.close)
+        self.assertEqual(copy.profile("self")["notes"], "OLD VOICE")
+        cfg["claude"]["model"] = "claude-haiku-5-5"                          # picked by hand later: stays
+        bot.save_config(cfg)
+        db.set_profile("group", "new notes")
+        self.assertFalse(bot.voice_upgrade(bot.load_config()))
+        self.assertEqual((bot.load_config()["claude"]["model"], db.profile("group")["notes"]),
+                         ("claude-haiku-5-5", "new notes"))
+        db.backup(str(self.folder / "backup"), "2026-12-24", keep=1)
+        self.assertIn("wb-before-voice-2.sqlite", os.listdir(self.folder / "backup"))   # never pruned
+
+    def test_budget_footnote_follows_what_wb_spent_and_shows_once(self):
+        db, cfg = self.db(), self.cfg()
+        self.assertIsNone(bot.budget_notice(cfg))
+        for days, usd in ((40, 500.0), (3, 50.0), (0, 35.0)):                # 40 days ago doesn't count
+            db.log_call({"ts": (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(), "job": "chat",
+                         "model": "m", "status": "ok", "cost_usd": usd})
+        note = bot.budget_notice(cfg)
+        self.assertEqual(note[0], "credit-80")
+        self.assertEqual(bot.with_notice("sure.", note).split("\n")[0], "sure.")
+        self.assertIn("85%", note[1])
+        bot.notice_sent(note)
+        self.assertIsNone(bot.budget_notice(cfg))
+        self.assertEqual(bot.with_notice("sure.", None), "sure.")
+
+    def test_overheard_name_can_be_passed_on(self):
+        with patch.object(mr, "ask", return_value="PASS") as ask:
+            self.assertIsNone(bot.model_answer(self.cfg(), "2", "Tom", "wb ant", "chat", [], overheard=True))
+            self.assertIn("answer with exactly PASS", ask.call_args.args[2])
 
     def test_learning_stops_at_the_budget_and_resumes_tomorrow(self):
         db = self.db()
@@ -299,7 +365,7 @@ class WBDBTests(unittest.TestCase):
     # -- replies ----------------------------------------------------------------
     def test_reply_prompt_has_profiles_reply_context_and_message_last(self):
         db = self.db()
-        db.set_profile("self", "you are dry")
+        db.set_profile("self", "OLD VOICE")
         db.set_profile("2", "takes the LIRR", "@tomboe")
         db.set_profile("3", "makes polls", "@antwah")
         db.log_ping(1, "10", "2", "@tomboe", "q", 2, "earlier answer")
@@ -314,11 +380,12 @@ class WBDBTests(unittest.TestCase):
                                     ["@antwah: hi"], replied_to="WB: earlier answer", mentioned=["3"],
                                     own_id=BOT_ID)
         self.assertEqual(line, "Take the 8:12, <@2>.")
-        self.assertIn("you are dry", seen["system"])
+        self.assertNotIn("OLD VOICE", seen["system"])
         self.assertIn("@tomboe: takes the LIRR", seen["system"])
         self.assertIn("@antwah: makes polls", seen["system"])
         self.assertIn("- earlier answer", seen["user"])
-        self.assertTrue(seen["user"].endswith("@tomboe says: what train should @antwah take\n\nReply to @tomboe."))
+        self.assertIn("@tomboe says: what train should @antwah take\n\nLean for this one", seen["user"])
+        self.assertTrue(seen["user"].endswith("Reply to @tomboe."))
 
     def test_old_forecasts_in_the_chat_are_reduced_to_a_note(self):
         self.assertEqual(bot.chat_line(BOT_ID, "WB", "@everyone Bellerose 61°, 40% rain", is_bot=True),
@@ -356,10 +423,11 @@ class WBDBTests(unittest.TestCase):
     def test_batch_submit_sends_every_job_on_the_learn_model_and_marks_nothing_yet(self):
         db, cfg = self.batch_day()
         with patch.object(mr, "batch_submit", return_value="msgbatch_1") as submit:
-            self.assertEqual(bot.learn_submit(db, cfg), 4)                    # tom, group, self, lines
+            self.assertEqual(bot.learn_submit(db, cfg), 3)                    # tom, group, lines
         reqs = submit.call_args.args[0]
-        self.assertEqual(sorted(r["custom_id"] for r in reqs), ["group", "lines", "p-2", "self"])
-        self.assertEqual({r["params"]["model"] for r in reqs}, {"claude-sonnet-5-5"})
+        self.assertEqual(sorted(r["custom_id"] for r in reqs), ["group", "lines", "p-2"])
+        self.assertEqual({r["custom_id"]: r["params"]["model"] for r in reqs},
+                         {"group": "claude-sonnet-5-5", "p-2": "claude-sonnet-5-5", "lines": "claude-opus-5-6"})
         self.assertEqual([r["id"] for r in db.unlearned()], [1, 2, 3, 4, 5])  # quiet @antwah and the bot: free
         self.assertEqual(json.loads(db.get_meta("learn_batch"))["id"], "msgbatch_1")
         with patch.object(mr, "batch_status", return_value="in_progress"):
@@ -370,17 +438,15 @@ class WBDBTests(unittest.TestCase):
         with patch.object(mr, "batch_submit", return_value="msgbatch_1"):
             bot.learn_submit(db, cfg)
         results = [("p-2", "succeeded", self.message("@tomboe: says tom a lot")),
-                   ("group", "errored", None),
-                   ("self", "succeeded", self.message("x", stop="refusal")),
+                   ("group", "succeeded", self.message("x", stop="refusal")),
                    ("lines", "succeeded", self.message("LIMIT:\nbye {name}\nPESTER:\nslow {name}"))]
         with patch.object(mr, "batch_status", return_value="ended"), \
                 patch.object(mr, "batch_results", return_value=results), \
                 patch.object(mr, "ask", return_value="regular-path notes") as ask:
             self.assertEqual(bot.learn_collect(db, cfg, datetime(2026, 11, 10, 4, 0)), "done")
         self.assertEqual(db.profile("2")["notes"], "@tomboe: says tom a lot")
-        self.assertEqual(sorted(c.kwargs["job"] for c in ask.call_args_list), ["learn_group", "learn_self"])
-        self.assertEqual((db.profile("group")["notes"], db.profile("self")["notes"]),
-                         ("regular-path notes", "regular-path notes"))
+        self.assertEqual(sorted(c.kwargs["job"] for c in ask.call_args_list), ["learn_group"])
+        self.assertEqual(db.profile("group")["notes"], "regular-path notes")
         self.assertEqual(db.line("limit"), "bye {name}")
         self.assertEqual((db.unlearned(), db.get_meta("learn_batch")), ([], ""))
         batch_rows = [r for r in db.recent_calls() if r["batch"]]
@@ -397,7 +463,7 @@ class WBDBTests(unittest.TestCase):
                 patch.object(mr, "ask", return_value="@tomboe: late notes") as ask:
             self.assertEqual(bot.learn_collect(db, cfg, datetime(2026, 11, 10, 6, 30)), "done")
         cancel.assert_called_once_with("msgbatch_1")
-        self.assertEqual(ask.call_count, 4)
+        self.assertEqual(ask.call_count, 3)
         self.assertEqual(db.profile("2")["notes"], "@tomboe: late notes")
         self.assertEqual(bot.learn_collect(db, cfg), "none")
 
@@ -427,9 +493,9 @@ class WBDBTests(unittest.TestCase):
             mr.ask(self.cfg(memory=False), "s", "u", log=lambda *_: None, job="chat")   # memory off: not logged
         rows = list(reversed(self.db().recent_calls()))
         self.assertEqual([(r["job"], r["status"], r["model"]) for r in rows],
-                         [("chat", "ok", "claude-haiku-5-5"), ("morning", "error:429", "claude-haiku-5-5")])
+                         [("chat", "ok", "claude-opus-5-6"), ("morning", "error:429", "claude-opus-5-6")])
         self.assertEqual((rows[0]["input_tokens"], rows[0]["output_tokens"]), (3000, 400))
-        self.assertAlmostEqual(rows[0]["cost_usd"], 0.0005)                    # 3000 x $0.10 + 400 x $0.50 per M
+        self.assertAlmostEqual(rows[0]["cost_usd"], 0.02)                      # 3000 x $4 + 400 x $20 per M
         self.assertIsNotNone(rows[0]["latency_ms"])
         summary = self.db().call_summary()
         self.assertEqual(sorted((r["job"], r["calls"], r["failures"]) for r in summary),

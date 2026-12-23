@@ -57,12 +57,25 @@ so hand-added hooks and settings survive.
 
 ### `hooks/session-context.py` — `SessionStart` (layer 2)
 
-Injects live homelab state: per-host status from the newest `homelab-doctor-latest.json`,
-which containers are not up, and a staleness warning past 6 hours.
+Injects live homelab state: per-host status, services that are down, open criticals, and
+a staleness warning past 6 hours.
 
-The report sits on a CIFS mount of opti, so a down opti could make that read hang and delay
-*every* session start. The read therefore happens in a daemon thread with a 2 s timeout, and
-every failure path degrades to a one-line "live state unavailable" and exits 0.
+The state comes from homelab-db on opti (`GET :9100/api/status` with the `HL_DB_TOKEN`
+bearer token, the same data as `hl_status`). That needs no mount, so it works on both boots
+of the workstation. If the token is unset or the call fails, it falls back to the older
+source, `homelab-doctor-latest.json` on a mount of opti's pool, which only exists on tux.
+
+A down opti could make either read hang and delay *every* session start. Both therefore
+happen in a daemon thread with a 2 s timeout, and every failure path degrades to a one-line
+"live state unavailable" and exits 0.
+
+### How the hooks are launched
+
+`.claude/settings.json` does not call `python3` directly. On Windows `python3` is the
+Microsoft Store stub (exit 49), so both hooks failed there until 2026-12-17, and a failed
+guard blocks nothing. The wired command tries `python`, `python3`, then `py`, moving on
+only when the interpreter itself is absent (exit 49 or 127), so the same checkout works
+from ptm and tux. The command lives in `hook_specs()` in `probe.py`.
 
 ### `hooks/homelab-guard.py` — `PreToolUse` on `Bash|Edit|Write|NotebookEdit` (layer 3)
 

@@ -205,8 +205,13 @@ def provision(cfg: Config, model_key: str, tools_on: bool) -> list[str]:
             # Keep whatever you set on the model in the admin panel; only these two keys are pacbot's.
             meta, params = dict(entry.get("meta") or {}), dict(entry.get("params") or {})
             mine = [t for t in meta.get("toolIds") or [] if t != f"server:mcp:{HOMELAB_SERVER_ID}"] + tool_ids
-            if meta.get("toolIds") != mine or params.get("function_calling") != "native":
+            # An entry pacbot made before this check has capabilities = null, and every chat then fails
+            # with "'NoneType' object has no attribute 'get'". Repair it; a dict set in the panel is kept.
+            caps_ok = isinstance(meta.get("capabilities"), dict)
+            if meta.get("toolIds") != mine or params.get("function_calling") != "native" or not caps_ok:
                 meta["toolIds"], params["function_calling"] = mine, "native"
+                if not caps_ok:
+                    meta["capabilities"] = {}
                 _api(cfg, "/api/v1/models/model/update",
                      {"id": model_key, "base_model_id": entry.get("base_model_id"), "name": entry.get("name") or model_key,
                       "meta": meta, "params": params, "access_control": entry.get("access_control"),
@@ -215,7 +220,10 @@ def provision(cfg: Config, model_key: str, tools_on: bool) -> list[str]:
             title = cfg.models[model_key].title if model_key in cfg.models else model_key
             _api(cfg, "/api/v1/models/create",
                  {"id": model_key, "base_model_id": None, "name": model_key,
-                  "meta": {"description": title, "toolIds": tool_ids},
+                  # capabilities must be a dict, never left out: Open WebUI stores a missing one as null
+                  # and then reads meta["capabilities"].get(...) on every chat. An empty dict means every
+                  # capability takes Open WebUI's default (on), as for a model with no entry at all.
+                  "meta": {"description": title, "toolIds": tool_ids, "capabilities": {}},
                   "params": {"function_calling": "native"}, "access_control": None, "is_active": True}, token=token)
     except (OSError, ValueError) as e:
         failed.append(f"the model's tool settings ({e})")

@@ -59,6 +59,7 @@ class MorningTests(unittest.TestCase):
         self.patches = [patch.object(bot, "CHAT_CURSOR_PATH", str(folder / "cursor.json")),
                         patch.object(bot, "MORNING_DRAFT_PATH", str(folder / "draft.json")),
                         patch.object(bot, "MORNING_LOG_PATH", str(folder / "mornings.jsonl")),
+                        patch.object(bot, "NOTICES_PATH", str(folder / "notices.json")),
                         patch.object(bot, "BOT_TOKEN", "tok"),
                         patch.object(mr, "USAGE_PATH", str(folder / "usage.json")),
                         patch.object(mr, "KEY_PATH", str(folder / "key")),
@@ -171,7 +172,24 @@ class MorningTests(unittest.TestCase):
         self.assertEqual(self.pool._load().get("history", []), [])          # template joke not consumed
         self.assertEqual(len(self.pool._load()["weather_days"]), 1)         # weather still recorded
 
+    def test_running_out_of_credit_is_a_footnote_on_the_morning_post_once_a_day(self):
+        self.addCleanup(mr._limited.clear)
+        gone = RuntimeError("Your credit balance is too low")
+        with patch.object(bot, "_witty", self.pool), patch.object(bot, "fetch_forecast", return_value=forecast()), \
+                patch.object(bot, "chat_delta", return_value=([], {})), \
+                patch.object(mr, "_create", side_effect=gone):
+            with patch.object(bot, "post_channel", side_effect=RuntimeError("Discord returned HTTP 500")):
+                bot.post_report(self.cfg())
+            self.assertFalse(Path(bot.NOTICES_PATH).exists())                # not posted, not used up
+            with patch.object(bot, "post_channel") as post:
+                bot.post_report(self.cfg())
+                bot.post_report(self.cfg())
+        first, second = (c.args[1]["content"] for c in post.call_args_list)
+        self.assertTrue(first.startswith("@everyone\n-# not a bit: my API credit actually ran out"))
+        self.assertEqual(second, "@everyone")
+
     def test_recent_morning_lines_feed_the_next_prompt(self):
+        Path(bot.MORNING_LOG_PATH).write_text('{"date": "2026-10-31", "line": "OLD VOICE!"}\n', encoding="utf-8")
         for i in range(3):
             bot.commit_morning({"date": f"2026-11-0{i + 1}", "line": f"line {i}", "cursors": {"10": str(i)}})
         self.assertEqual(bot.read_json(bot.CHAT_CURSOR_PATH, {}), {"10": "2"})
@@ -180,6 +198,7 @@ class MorningTests(unittest.TestCase):
                 patch.object(mr, "ask", side_effect=lambda c, s, u, **k: seen.setdefault("user", u) and None):
             bot.morning_line(self.cfg(), [], None, "2026-11-04")
         self.assertIn("- line 2", seen["user"])
+        self.assertNotIn("OLD VOICE", seen["user"])                          # lines from before the change
         self.assertIn("nobody said anything", seen["user"])
         self.assertEqual(bot.describe_event({"event": {"kind": "fire_streak", "facts": {"days": 5}}}),
                          "fire streak (days 5)")

@@ -491,7 +491,16 @@ DEFAULT_REPLY_PATTERNS = {
     "weather": [r"^\W*(the )?(weather|forecast)\W*$", r"\bweather report\b", r"\bmy weather\b", r"\bmy forecast\b",
                 r"\btell me (the |our |today'?s )?(weather|forecast)\b",
                 r"\b(what'?s|whats|what is|how'?s|hows|how is|give me|gimme) (the |our |today'?s )?(weather|forecast)\b",
-                r"\b(weather|forecast) (in|for|at)\b"],
+                r"\b(weather|forecast) (in|for|at)\b",
+                # the ways people really ask; a statement ("it's raining") is still chat
+                r"\b(is|will|are|does) (it|we|there|today|tomorrow|tonight)\b[^.!?]{0,25}"
+                r"\b(rain|snow|storm|thunderstorm|hail|drizzl|pour)(s|ing|e|y)?\b",
+                r"\bis it (still |gonna be |going to be |supposed to be |that |too |really )*"
+                r"(hot|cold|warm|nice|humid|windy|sunny|cloudy|chilly|freezing|muggy) "
+                r"(out|outside|today|tonight|tomorrow|rn|right now)\b",
+                r"\bhow (hot|cold|warm|humid|windy|chilly|nice) (is|will|does|was) (it|today|tomorrow|tonight)\b",
+                r"\bdo (i|we) need (an? |my |our )?(umbrella|coat|jacket|raincoat|hoodie|sweater|sunscreen)\b",
+                r"\b(what'?s|whats|what is) the (temp|temperature)\b"],
     "outdoors": [r"\bcamp(ing|fire|site)?\b", r"\bhik(e|ing)\b", r"\btrail\b", r"\btent\b", r"\bfire ?pit\b",
                  r"\bbonfire\b", r"\bbbq\b", r"\bbeach\b"],
     "gaming": [r"\bany ?\w*mers\b", r"\bwhere we dropp?ing\b", r"\bb?ungas?\b", r"\blobby\b", r"\bhop on\b",

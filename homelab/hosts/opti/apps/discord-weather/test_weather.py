@@ -259,7 +259,11 @@ class WeatherTests(unittest.TestCase):
         towns = ["Bellerose", "Starks"]
         cases = {"weather?": "weather", "weather report": "weather", "tell me my weather": "weather",
                  "tell me the weather": "weather", "what's the weather": "weather", "weather in bellerose": "weather",
-                 "how's starks": "wild", "is it hot out": "wild", "it's raining again": "wild",
+                 "how's starks": "wild", "is it hot out": "weather",
+                 "is it gonna rain": "weather", "is it going to rain today": "weather", "will it snow": "weather",
+                 "do i need an umbrella": "weather", "how cold is it tomorrow": "weather",
+                 "whats the temp": "weather", "is it nice out": "weather", "is it over": "wild",
+                 "how cold was that": "wild", "is it a hot take": "wild", "make it rain": "control", "it's raining again": "wild",
                  "the weather sucks": "wild", "bellerose": "wild", "full report": "full",
                  "I'm full": "wild", "report him": "wild", "everything is fine": "wild",
                  "it feels like I'm melting, turn the thermostat down": "control",
@@ -318,6 +322,18 @@ class WeatherTests(unittest.TestCase):
         self.assertTrue(bot.throttled("u9", "c", now=120))      # 6 replies in the window: capped
         self.assertFalse(bot.throttled("u9", "d", now=120))     # another channel is unaffected
         self.assertFalse(bot.throttled("u9", "c", now=200))     # window has passed
+
+    def test_name_without_a_tag_and_checking_the_throttle(self):
+        for text in ("wb you up?", "WB is it gonna rain", "ask weather bot", "shut up weather-bot", "ok, WB."):
+            self.assertTrue(bot.named(SimpleNamespace(content=text)), text)
+        for text in ("web dev", "cowboy", "https://x.com/wb", "<:wb:123> lol", "@wb", "#wb-chat", "weather sucks", None):
+            self.assertFalse(bot.named(SimpleNamespace(content=text)), text)
+        bot._last_reply.clear()
+        bot._burst.clear()
+        for t in range(10):                                    # looking never uses up a turn
+            self.assertFalse(bot.throttled("u1", "c", now=100 + t, record=False))
+        self.assertFalse(bot.throttled("u1", "c", now=111))
+        self.assertTrue(bot.throttled("u1", "c", now=112, record=False))
 
     def test_inbox_and_say(self):
         inbox = str(Path(self.path).with_name("inbox.jsonl"))

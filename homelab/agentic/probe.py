@@ -77,13 +77,30 @@ def hook_specs():
     have been lost once already.
     """
     hooks_rel = f"{AGENTIC_REL}/harness/hooks"
+
+    def run(script):
+        # One command for both boots of the workstation, which share this checkout.
+        # `python3` cannot be named directly: on Windows it is the Microsoft Store
+        # stub, which prints "Python was not found" and exits 49, and a hook that
+        # fails that way stops enforcing without blocking anything (found 2026-12-17:
+        # the guard had been dead on ptm). So run the script under each name in turn
+        # and move on only when the interpreter itself was absent: 49 is that stub,
+        # 127 is "command not found". Neither reads stdin, so the payload is still
+        # there for the next one. Any other exit code is the script's own and is
+        # passed through. Deliberately no "does it start" probe first: a process
+        # spawn costs ~300 ms on Windows and the guard runs before every tool call.
+        path = f'"$CLAUDE_PROJECT_DIR/{hooks_rel}/{script}"'
+        return (f'for p in python python3 py; do "$p" {path}; rc=$?; '
+                'case $rc in 49|127) ;; *) exit $rc ;; esac; done; '
+                f'echo "{script}: no working python on PATH" >&2; exit 1')
+
     return {
         # Layer 2 — deterministic context injection. Cannot block; just guarantees the
         # homelab facts are present without the agent spending calls to discover them.
         "SessionStart": [{
             "hooks": [{
                 "type": "command",
-                "command": f'python3 "$CLAUDE_PROJECT_DIR/{hooks_rel}/session-context.py"',
+                "command": run("session-context.py"),
             }],
         }],
         # Layer 3 — real enforcement. Returns permissionDecision:"deny" for the
@@ -92,7 +109,7 @@ def hook_specs():
             "matcher": "Bash|Edit|Write|NotebookEdit",
             "hooks": [{
                 "type": "command",
-                "command": f'python3 "$CLAUDE_PROJECT_DIR/{hooks_rel}/homelab-guard.py"',
+                "command": run("homelab-guard.py"),
             }],
         }],
     }

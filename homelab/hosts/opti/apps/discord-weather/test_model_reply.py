@@ -59,10 +59,11 @@ class ModelReplyTests(unittest.TestCase):
                                               memory_skip_channels=["1"])))
         for bad in ({"enabled": "yes"}, {"model": "Opus 5!"}, {"daily_cap": 5000}, {"max_tokens": 1},
                     {"history": 51}, {"effort": "max"}, {"morning": "on"}, {"memory_skip_channels": ["x"]},
-                    {"kinds": []}, {"memory_tail": 40}):   # retired keys are refused
+                    {"monthly_credit": -1}, {"kinds": []}, {"memory_tail": 40}):   # retired keys are refused
             self.assertIsNotNone(mr.validate(self.cfg(claude=bad)), bad)
         self.assertEqual(bot.DEFAULT_CONFIG["claude"], mr.DEFAULTS)   # the two copies agree
-        self.assertEqual(mr.DEFAULTS["model"], "claude-haiku-5-5")
+        self.assertEqual((mr.DEFAULTS["model"], mr.DEFAULTS["learn_model"]), ("claude-opus-5-6", "claude-haiku-5-5"))
+        self.assertIn(mr.DEFAULTS["model"], mr.PRICES)               # or the credit footnote is blind
         prof = self.cfg(profiles={"t": {"claude": {"enabled": True}}})
         self.assertIn("profile 't'", bot.validate_config(prof))
 
@@ -149,7 +150,7 @@ class ModelReplyTests(unittest.TestCase):
             mr.ask(self.on(), "s", "u", log=self.quiet, effort="low", timeout=90.0)
         s = create.call_args.args[0]
         self.assertEqual((s["effort"], s["timeout"], s["max_tokens"], s["model"]),
-                         ("low", 90.0, 4096, "claude-haiku-5-5"))
+                         ("low", 90.0, 4096, "claude-opus-5-6"))
         st = mr.status(self.on())
         self.assertEqual((st["enabled"], st["key"], st["sdk"]), (True, "none", True))
 
@@ -165,12 +166,12 @@ class ModelReplyTests(unittest.TestCase):
     def test_chat_prompt_puts_the_message_last_and_carries_what_matters(self):
         system, user = mr.build_chat_prompt(
             "", ["@tomboe", "@antwah"], ["@tomboe: car plan", "WB: noted"], "@tomboe",
-            "should we all buy one car", self_notes="you are dry", group_notes="Murf time: everything runs long",
+            "should we all buy one car", group_notes="Murf time: everything runs long",
             people=[("@tomboe", "takes the LIRR"), ("@antwah", "")], replied_to="WB: noted",
             own_recent=["first reply", "second reply"])
         self.assertTrue(system.startswith(mr.SEED_BRIEF[:40]))
         for piece in ("Reply to the message at the end", "Roster (the only handles you may mention): @tomboe, @antwah",
-                      "you are dry", "Murf time: everything runs long", "@tomboe: takes the LIRR"):
+                      "Murf time: everything runs long", "@tomboe: takes the LIRR"):
             self.assertIn(piece, system)
         self.assertNotIn("@antwah: ", system)                            # empty notes are left out
         self.assertTrue(user.endswith("@tomboe says: should we all buy one car\n\nReply to @tomboe."))
@@ -181,25 +182,61 @@ class ModelReplyTests(unittest.TestCase):
         _, wx = mr.build_chat_prompt("", [], [], "@x", "weather report", facts=[
             {"town": "Bellerose", "hi": 61, "lo": 42, "feels": 56, "cond": "Overcast", "rain": 0}])
         self.assertIn("- Bellerose: high 61, low 42, feels like 56, overcast, rain 0%", wx)
+        self.assertNotIn("Lean for this one", user)
+        self.assertNotIn(mr.OVERHEARD, user)
+        _, user = mr.build_chat_prompt("", [], [], "@x", "wb u up", lean=mr.LEANS[0], overheard=True)
+        self.assertIn("answer with exactly PASS", user)
+        self.assertTrue(user.endswith(f"straight answer: {mr.LEANS[0]}.\nReply to @x."))
         self.assertIn("(just pinged you)", mr.build_chat_prompt("", [], [], "@x", "  ")[1])
 
     def test_morning_and_learning_prompts(self):
         system, user = mr.build_morning_prompt("Be WB.", ["@tomboe"], ["@tomboe: rain 2/10"], ["Bellerose: high 61°F"],
                                                "fire streak (days 5)", [f"line {i}" for i in range(10)],
-                                               self_notes="me", group_notes="us")
+                                               group_notes="us")
         self.assertIn("280 characters", system)
-        self.assertIn("Your notes about the group:\nus", system)
+        self.assertIn("Background notes on the group:\nus", system)
         self.assertIn("- line 9", user)
         self.assertNotIn("- line 2", user)
-        system, user = mr.build_person_prompt("", "@tomboe", "old", ["@tomboe: hi"], ["q -> a [reactions: 😂x2]"])
+        system, user = mr.build_person_prompt("@tomboe", "old", ["@tomboe: hi"], ["rate my car"])
         self.assertIn("at most 250 words", system)
         self.assertIn("never invent", system)
-        self.assertIn("😂x2", user)
-        self.assertIn("at most 400 words", mr.build_group_prompt("", [], "", [])[0])
-        self.assertIn("(none yet: you are brand new)", mr.build_self_prompt("", "", [])[1])
+        self.assertIn("rate my car", user)
+        group = mr.build_group_prompt([], "", [])[0]
+        self.assertIn("at most 400 words", group)
+        for notes in (system, group):                    # the note-taker is not WB
+            self.assertTrue(notes.startswith(mr.NOTES_BRIEF))
+            self.assertNotIn("You are WB", notes)
+            self.assertIn("Leave out the bot entirely", notes)
         parsed = mr.parse_lines("LIMIT:\n- out of words, {name}\n* bye {name}\nPESTER:\n1 at a time {name}\n"
                                 "@everyone shush\n")
         self.assertEqual(parsed, {"limit": ["out of words, {name}", "bye {name}"], "pester": ["1 at a time {name}"]})
+
+    def test_leans_vary_and_passes_are_recognised(self):
+        self.addCleanup(mr._leans.clear)
+        mr._leans.clear()
+        got = [mr.pick_lean() for _ in range(60)]
+        for i, lean in enumerate(got):
+            self.assertNotIn(lean, got[max(0, i - mr.LEAN_GAP):i])
+        self.assertEqual(set(got), set(mr.LEANS))
+        for text in ("PASS", " PASS.", '"PASS"', "**PASS**"):
+            self.assertTrue(mr.is_pass(text), text)
+        for text in ("pass the salt", "I'd pass on that", "PASSED out", "", None):
+            self.assertFalse(mr.is_pass(text), text)
+
+    def test_notice_names_the_real_limit_and_only_when_close(self):
+        self.assertIsNone(mr.notice(self.on(), 1.80))
+        self.assertIsNone(mr.notice(self.on(), 79.9))
+        self.assertEqual(mr.notice(self.on(), 80)[:2], ("credit-80", 7))
+        self.assertEqual(mr.notice(self.on(), 96)[0], "credit-95")
+        self.assertIn("96%", mr.notice(self.on(), 96)[2])
+        self.assertIsNone(mr.notice(self.on(monthly_credit=0), 500))    # 0 = no credit warnings
+        with patch.object(mr, "usage", return_value={"date": "d", "calls": 135, "input_tokens": 0, "output_tokens": 0}):
+            self.assertEqual(mr.notice(self.on())[0], "day-90")
+            self.assertEqual(mr.notice(self.on(daily_cap=135))[0], "day-out")
+        with patch.object(mr, "spent", return_value="credit"):
+            key, _, text = mr.notice(self.on())
+        self.assertEqual(key, "credit-out")
+        self.assertTrue(text.startswith("-# "))                         # Discord's small footnote text
 
     def test_one_pester_line_per_person_per_interval(self):
         self.addCleanup(bot._last_nag.clear)

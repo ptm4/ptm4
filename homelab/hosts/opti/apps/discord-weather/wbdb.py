@@ -4,10 +4,10 @@ One SQLite file on the bot's data volume (/data/wb.sqlite, on opti's ZFS
 pool). It holds:
   - messages: what was said in the server's channels since the bot started
     reading, until the nightly learning has used them (then kept 30 days)
-  - profiles: WB's notes on each person, on the group, and on itself ("self"),
-    seeded once from a private seed file and rewritten nightly by the model
+  - profiles: neutral notes on each person and on the group, rewritten nightly
+    by the model; people are seeded once from a private seed file
   - pings: what people asked WB, what it answered, and the emoji reactions
-    that answer got, so the nightly learning knows what landed
+    that answer got
   - lines: short lines WB wrote ahead of time for when it can't call the model
     (out of words for the day, someone pinging too fast)
   - channels / meta: read positions and bookkeeping
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS channels (
     newest_id  INTEGER                -- read forward from here
 );
 CREATE TABLE IF NOT EXISTS profiles (
-    subject    TEXT PRIMARY KEY,      -- a Discord user id, "group" or "self"
+    subject    TEXT PRIMARY KEY,      -- a Discord user id or "group"
     handle     TEXT NOT NULL DEFAULT '',
     notes      TEXT NOT NULL DEFAULT '',
     updated_at TEXT,
@@ -250,6 +250,13 @@ class WBDB:
                 "ROUND(SUM(COALESCE(cost_usd, 0)), 6) AS cost_usd, CAST(AVG(latency_ms) AS INTEGER) AS avg_ms "
                 "FROM calls WHERE ts >= ? GROUP BY day, job ORDER BY day DESC, job", (since,))]
 
+    def spend(self, days=31, now=None):
+        """Estimated $ WB spent on the API over the last `days`."""
+        since = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).isoformat()
+        with self.lock:
+            return self.conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM calls WHERE ts >= ?",
+                                     (since,)).fetchone()[0]
+
     # -- read positions --------------------------------------------------------
     def newest(self, channel_id):
         with self.lock:
@@ -287,12 +294,12 @@ class WBDB:
                  _now(), source))
 
     def seed(self, data):
-        """Load seed profiles once: {"group": "...", "self": "...", "people":
-        {"<user id>": {"handle", "notes"}}}. Existing profiles are kept.
-        Returns how many were added."""
+        """Load the seed's people once: {"people": {"<user id>": {"handle",
+        "notes"}}}. Its "group" and "self" entries are ignored: they were written
+        in WB's old voice, and group notes come from the chat. Existing profiles
+        are kept. Returns how many were added."""
         added = 0
-        entries = [("group", "", data.get("group")), ("self", "", data.get("self"))]
-        entries += [(uid, p.get("handle", ""), p.get("notes")) for uid, p in (data.get("people") or {}).items()]
+        entries = [(uid, p.get("handle", ""), p.get("notes")) for uid, p in (data.get("people") or {}).items()]
         for subject, handle, notes in entries:
             if notes and not self.profile(subject)["notes"]:
                 self.set_profile(subject, notes, handle, source="seed", limit=6000)
@@ -320,9 +327,9 @@ class WBDB:
                               (json.dumps(counts, ensure_ascii=False), str(reply_id)))
             return True
 
-    def recent_replies(self, n=5, channel_id=None):
-        """WB's last n replies, oldest first."""
-        sql, args = "SELECT reply FROM pings WHERE reply IS NOT NULL AND reply != ''", []
+    def recent_replies(self, n=5, channel_id=None, since=""):
+        """WB's last n replies, oldest first, none older than `since` (UTC iso)."""
+        sql, args = "SELECT reply FROM pings WHERE reply IS NOT NULL AND reply != '' AND ts >= ?", [since or ""]
         if channel_id:
             sql += " AND channel_id = ?"
             args.append(str(channel_id))
@@ -368,6 +375,26 @@ class WBDB:
             self._tx(stmts)
             removed = len(msgs) + len(pings)
         return removed
+
+    def wipe_voice(self, dest_dir, name):
+        """Drop what WB wrote in its old voice: its notes on itself and on the
+        group, its ready-made lines and any notes batch still out. The notes on
+        people, the messages and the pings stay. A full copy is saved first as
+        dest_dir/name (a name backup() never prunes); if that fails, nothing is
+        deleted and the error is raised. Returns the path."""
+        os.makedirs(dest_dir, exist_ok=True)
+        dest = os.path.join(dest_dir, name)
+        with self.lock:
+            if not os.path.exists(dest):
+                tmp = dest + ".tmp"
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                self.conn.execute("VACUUM INTO ?", (tmp,))
+                os.replace(tmp, dest)
+            self._tx([("DELETE FROM profiles WHERE subject IN ('self', 'group')", ()),
+                      ("DELETE FROM lines", ()),
+                      ("DELETE FROM meta WHERE key IN ('learn_batch', 'lines_at')", ())])
+        return dest
 
     def reset(self):
         """Forget everything (the seed loads again on the next pass)."""

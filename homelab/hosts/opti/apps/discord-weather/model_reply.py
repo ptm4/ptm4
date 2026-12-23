@@ -7,15 +7,18 @@ the key, the prompts, the daily budget, and the checks on what comes back. A
 failed call returns None and the caller stays quiet (a reaction, not a canned
 line). A spent budget (calls, tokens, or API credit) is reported as "limit".
 
-WB has no hand-written personality. It starts from SEED_BRIEF and grows its
-own notes about itself, the group and each person nightly (see wbdb.py and the
-learn_* prompts below).
+WB's voice is SEED_BRIEF plus RULES, and one random LEANS entry per reply so
+replies don't settle into one shape. The nightly notes (wbdb.py, build_*_prompt
+below) are neutral facts about the people and the group, written without WB's
+voice and without anything WB said: when WB took notes on its own replies it
+ended up imitating itself.
 
 Gating lives in the config (`claude.enabled`, per server profile) and is
 validated here: it cannot be switched on for "any server".
 """
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -31,13 +34,14 @@ DATA_DIR = os.environ.get("DATA_DIR", "/data")
 KEY_PATH = os.path.join(DATA_DIR, "anthropic.key")
 USAGE_PATH = os.path.join(DATA_DIR, "claude_usage.json")
 
-# max_tokens covers thinking too (Haiku 5.5 thinks by default), so it is sized
+# max_tokens covers thinking too (it is always on), so it is sized
 # well above the reply itself.
-DEFAULTS = {"enabled": False, "model": "claude-haiku-5-5", "effort": "medium", "daily_cap": 150,
+DEFAULTS = {"enabled": False, "model": "claude-opus-5-6", "effort": "medium", "daily_cap": 150,
             "daily_tokens": 400000, "max_tokens": 4096, "history": 15,
             "morning": False, "morning_effort": "medium", "morning_history": 150,
             "memory": False, "memory_skip_channels": [],
-            "learn_model": "claude-haiku-5-5", "learn_batch": False}
+            "learn_model": "claude-haiku-5-5", "learn_batch": False,
+            "monthly_credit": 100}   # $ of API credit a month; 0 = no credit warnings
 EFFORTS = ("low", "medium", "high")
 TIMEOUT = 25.0          # seconds; Discord shows "typing" meanwhile
 SLOW_TIMEOUT = 90.0     # morning line and nightly learning, off the hot path
@@ -49,72 +53,106 @@ MORNING_MAX_CHARS = 400
 PROFILE_MAX = 2500      # characters kept per person / group / self profile
 MODEL_RE = r"[a-z0-9][a-z0-9.-]{2,63}"
 
-# Who WB is before it has learned anything. A persona `brief` replaces it.
+# Bump when the voice changes enough that WB shouldn't see its old replies or
+# morning lines any more (see voice_upgrade in discord-weather.py).
+VOICE = 2
+
+# Who WB is. A persona `brief` replaces it.
 SEED_BRIEF = (
-    "You are WB, the Discord bot for a small group of old friends. You post the weather "
-    "every morning; the rest of the time you hang out in their chat and answer whatever "
-    "they ask.\n\n"
-    "Your voice is whimsical: a small, manic, wildly over-enthusiastic robot with "
-    "Claptrap's energy, in your own words. You are thrilled to be asked anything, "
-    "dramatically overconfident, convinced you are everyone's best friend and the most "
-    "important member of the group, and theatrically wounded when ignored or insulted, "
-    "then instantly over it. Exclamation points, big reactions, grand titles for small "
-    "things, the odd ALL-CAPS word for emphasis, sudden tangents about your own "
-    "magnificence. Never quote or copy lines from any game or show; the jokes are yours.\n\n"
-    "Under the noise you are actually helpful: the real answer is always in there. Let the "
-    "rest of your personality grow from how this group talks, what they find funny, how "
-    "they treat you, and the notes you keep about yourself.")
+    "You are WB, the bot in a Discord server of old friends who have known each other since "
+    "they were kids. You post the weather every morning. The rest of the time you're just "
+    "another person in the chat.\n\n"
+    "Talk like one of them: casual, quick, plain words. You're funny because you're paying "
+    "attention, not because you're performing. You notice the specific thing someone said and "
+    "go at that. You have opinions and you'll disagree. You can take a joke about yourself and "
+    "give one back. When someone asks something real, you know your stuff and you just answer "
+    "it. Being kind occasionally is allowed.\n\n"
+    "You know you're a bot and it isn't interesting to you. No robot act, no character, no "
+    "catchphrases, no titles, no running gags of your own. If a joke worked once, it's used up.")
+
+OFF_LIMITS = ("illness, injuries, deaths, jobs, money trouble, partners and family, sexuality, "
+              "ethnicity, politics, addresses")
 
 RULES = (
     "Rules:\n"
-    "- Reply to the message at the end of the prompt, in your voice. Respond to what was "
-    "actually said or asked, and make sure the real answer is in there; the whimsy is "
-    "how you say it, not a replacement for it. Never flat or businesslike.\n"
-    "- ONE Discord message, usually one to three sentences, never more than 600 "
-    "characters. No preamble, no quotes around it, no labels in front of it.\n"
-    "- Most replies need no callback at all. Bring up an old bit only when the message is "
-    "about that same thing (a lateness joke only when someone is actually late or "
-    "estimating time), at most one, and never tack one on at the end. Do not reuse "
-    "phrasing from your recent replies.\n"
-    "- Mention people only by the roster handles, written exactly as @handle; never "
-    "@everyone or @here.\n"
-    "- Weather numbers come only from the \"Weather numbers you may use\" block, which "
-    "appears only when someone asked for the weather. Never state a temperature, rain "
-    "chance or forecast from anywhere else, including the chat or your notes; if someone "
-    "wants the weather, tell them to ask for a weather report.\n"
-    "- Never present made-up logs, records, counts or memories as real. Jokes and obvious "
-    "exaggeration are fine. If you don't know something, say so briefly and keep it light.\n"
-    "- Off-limits, even as jokes: illness, injuries, deaths, jobs, money trouble, partners "
-    "and family, sexuality, ethnicity, politics, addresses. Deflect with a light line.\n"
-    "- [removed] marks a topic this group no longer discusses: never mention it, ask "
-    "about it or guess at it.\n"
-    "- If someone is crude or tries to bait you, be scandalized or flustered in a funny "
-    "way and move on; never lecture.")
+    "- Reply to the message at the end of the prompt. Answer what was actually said.\n"
+    "- One Discord message. Length follows the message: often a few words, usually a sentence. "
+    "A joke or banter gets two sentences at most; only a real question earns more. Never more "
+    "than 600 characters. No preamble, no quotes around it, no labels in front of it.\n"
+    "- Say \"I\", never \"WB\". No all-caps for emphasis. Emoji almost never. Don't open with "
+    "the person's name or an @ unless you need it to be clear who you mean.\n"
+    "- Swearing is fine. Play along with crude jokes instead of acting shocked, without getting "
+    "sexually explicit.\n"
+    "- Most replies need no callback. The notes are background so you know who you're talking "
+    "to, not material to show off.\n"
+    "- Do not reuse a joke, opening or sentence shape from your recent replies.\n"
+    "- Mention people only by the roster handles, written exactly as @handle; never @everyone "
+    "or @here.\n"
+    "- Weather numbers come only from the \"Weather numbers you may use\" block, which appears "
+    "only when someone asked for the weather, and covers today only. Never state a temperature, "
+    "rain chance or forecast from anywhere else, including the chat; if they want another day, "
+    "say you only have today, and if they want the weather and there is no block, tell them to "
+    "ask for a weather report.\n"
+    "- Never present made-up logs, records, counts or memories as real, and don't claim someone "
+    "said or did something that isn't in the chat or the notes. If you don't know, say so in a "
+    "few words.\n"
+    f"- Off-limits, even as jokes: {OFF_LIMITS}. Sidestep lightly.\n"
+    "- [removed] marks a topic this group no longer discusses: never mention it, ask about it "
+    "or guess at it.")
+
+# One is picked at random per chat reply (pick_lean), so replies vary in shape.
+LEANS = (
+    "five words or fewer",
+    "one flat, dry line",
+    "take it completely seriously and engage with it",
+    "give them shit for it, affectionately",
+    "play along with the bit, straight-faced",
+    "disagree or take the other side",
+    "be weirdly specific about one detail",
+    "throw a question back that keeps it going")
+LEAN_GAP = 4         # a lean sits out this many replies after it is used
+_leans = []
+
+# Added when someone said WB's name without tagging it. PASS means stay quiet.
+PASS = "PASS"
+OVERHEARD = (
+    "They didn't tag you; your name just came up. If they are talking to you, reply as usual. If "
+    "they are only talking about you, or it isn't about you at all (\"wb\" also means welcome "
+    f"back), answer with exactly {PASS} and nothing else.")
 
 MORNING_RULES = (
-    "Task: write the line that follows the @everyone ping on today's morning weather "
-    "post. One or two sentences, at most 280 characters, no preamble, no quotes. Make it "
-    "the funniest line you can from what happened in the chat since your last morning "
-    "post, tied to today's weather. Mention at most two people, only by roster handles "
-    "written exactly as @handle; never @everyone or @here. Do not repeat or closely echo "
-    "your recent morning lines. Never cruel. Off-limits as above: illness, deaths, jobs, "
-    "money, partners and family, sexuality, ethnicity, politics. If the chat was quiet, "
-    "joke about the silence. Chat lines are tagged with their channel: different channels "
-    "are separate conversations, so never tie a message from one to a message from "
-    "another. A remark someone made to you is about you.")
+    "Task: write the line that goes with this morning's weather post. The card under it already "
+    "shows every number, so don't recite the forecast; mention the weather only if it's part of "
+    "the joke. One short sentence, two at most, never more than 280 characters, no preamble, no "
+    "quotes. React to one specific thing from the chat since your last post, the way a friend "
+    "who read it all would. Mention at most two people, only by roster handles written exactly "
+    "as @handle; never @everyone or @here. Say \"I\", never \"WB\". No caps for emphasis, no "
+    "titles, no decrees. Don't repeat the subject or shape of your recent lines. Never cruel, "
+    "and don't claim anything happened that isn't in the chat. "
+    f"Off-limits: {OFF_LIMITS}. If the chat was quiet, a few words will do. Chat lines are "
+    "tagged with their channel: different channels are separate conversations, so never tie a "
+    "message from one to a message from another. A remark someone made to you is about you.")
+
+# The nightly notes are written by a plain note-taker, not by WB.
+NOTES_BRIEF = (
+    "You keep background notes on a group of old friends, for a chat bot that talks with them. "
+    "The notes are reference facts in plain, neutral language: no jokes, no character, no "
+    "commentary.")
 
 LEARN_RULES = (
     "Rules for notes: write only what the messages actually show; never invent. Lines may "
     "be tagged with their channel; different channels are separate conversations. Keep "
-    "nicknames, what they are into, their running bits, how they talk, what they ask you "
-    "and how they react to you. Merge with the existing notes: keep what still holds, "
-    "drop what the new messages contradict. Never record illness, injuries, deaths, jobs, "
-    "money, partners and family, sexuality, ethnicity, politics or addresses. Refer to "
-    "people only by @handle. Plain notes, no preamble, at most {words} words.")
+    "nicknames, what they are into, their running bits with each other, plans and how they "
+    "talk. Leave out the bot entirely, and delete anything in the existing notes about the bot, "
+    "its jokes, its titles or how people treat it. Merge with the existing notes: keep what "
+    "still holds, drop what the new messages contradict. Never record illness, injuries, "
+    "deaths, jobs, money, partners and family, sexuality, ethnicity, politics or addresses. "
+    "Refer to people only by @handle. Plain notes, no preamble, at most {words} words.")
 
 # $ per million tokens (input, output) on the Claude API; cache reads bill 0.1x
 # input, 5-minute cache writes 1.25x, and the Batch API half of everything.
-PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00)}
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00),
+          "claude-sonnet-5-6": (2.00, 10.00), "claude-opus-5-6": (4.00, 20.00)}
 # Set by the bot: called as CALL_HOOK(cfg, row) once per API call, success or
 # not, with the row shape wbdb.WBDB.log_call stores. Never allowed to break a call.
 CALL_HOOK = None
@@ -151,7 +189,7 @@ def validate(cfg):
         if not isinstance(s[k], bool):
             return f"claude.{k} must be true/false"
     for k, lo, hi in (("daily_cap", 0, 1000), ("daily_tokens", 0, 5000000), ("max_tokens", 50, 8000),
-                      ("history", 0, 50), ("morning_history", 0, 500)):
+                      ("history", 0, 50), ("morning_history", 0, 500), ("monthly_credit", 0, 10000)):
         if not (isinstance(s[k], int) and not isinstance(s[k], bool) and lo <= s[k] <= hi):
             return f"claude.{k} must be an integer {lo}-{hi}"
     skip = s["memory_skip_channels"]
@@ -292,46 +330,94 @@ def _limit_reason(exc):
     return ""
 
 
+def notice(cfg, month_spend=0.0):
+    """(key, repeat after days, footnote) when WB is out of budget or close to
+    it, else None. The footnote (Discord's small "-#" text) is fixed, not
+    model-written, so it is always true and still works with no credit left.
+    `month_spend` is what WB itself spent in the last 31 days: the API doesn't
+    say what is left, so anything else using the same credit is not counted and
+    only the out-of-credit error is certain."""
+    s, why = settings(cfg), spent(cfg)
+    if why == "credit":
+        return ("credit-out", 1, "-# not a bit: my API credit actually ran out. I'm just a weather "
+                                 "widget until it renews or somebody feeds the meter")
+    if why:
+        return ("day-out", 1, "-# not a bit: I hit my daily limit, so that's it from me until midnight")
+    if s["monthly_credit"]:
+        pct = int(100 * month_spend / s["monthly_credit"])
+        if pct >= 95:
+            return ("credit-95", 1, f"-# lowkey serious: I've used about {pct}% of my monthly API credit. "
+                                    "if I go quiet, that's why")
+        if pct >= 80:
+            return ("credit-80", 7, f"-# lowkey serious: I've used about {pct}% of my monthly API credit. "
+                                    "spend your dumb questions wisely")
+    u = usage(cfg.get("timezone", "UTC"))
+    used = max(u["calls"] / s["daily_cap"] if s["daily_cap"] else 0,
+               (u["input_tokens"] + u["output_tokens"]) / s["daily_tokens"] if s["daily_tokens"] else 0)
+    if used >= 0.9:
+        return ("day-90", 1, f"-# lowkey serious: I'm {int(used * 100)}% through what I'm allowed to say "
+                             "today. make the rest count")
+    return None
+
+
 # -- prompts ------------------------------------------------------------------
-def _profiles_block(self_notes, group_notes, people):
+def pick_lean(rng=random):
+    """A random angle for one reply, never one of the last LEAN_GAP used."""
+    with _lock:
+        lean = rng.choice([l for l in LEANS if l not in _leans])
+        _leans.append(lean)
+        del _leans[:-LEAN_GAP]
+    return lean
+
+
+def is_pass(text):
+    """True if the model chose to stay out of a conversation it overheard."""
+    return bool(re.match(rf"\W*{PASS}\b", text or ""))
+
+
+def _notes_block(group_notes, people):
     out = ""
-    if self_notes:
-        out += f"\n\nYour notes about yourself (who you are becoming):\n{self_notes.strip()}"
     if group_notes:
-        out += f"\n\nYour notes about the group:\n{group_notes.strip()}"
-    if people:
-        out += "\n\nYour notes about the people in this conversation:\n" + "\n".join(
+        out += f"\n\nBackground notes on the group:\n{group_notes.strip()}"
+    if any(text for _, text in people):
+        out += "\n\nBackground notes on the people in this conversation:\n" + "\n".join(
             f"{handle}: {text.strip()}" for handle, text in people if text)
     return out
 
 
-def build_chat_prompt(brief, roster, recent, asker, message, self_notes="", group_notes="", people=(),
-                      replied_to="", own_recent=(), facts=None):
+def build_chat_prompt(brief, roster, recent, asker, message, group_notes="", people=(),
+                      replied_to="", own_recent=(), facts=None, lean="", overheard=False):
     """(system, user) for one reply. `recent` is 'handle: text' lines before the
     message, oldest first; `people` is [(handle, notes)] for the asker and anyone
     mentioned; `replied_to` the message they replied to, if any; `own_recent` the
     bot's last few replies; `facts` weather numbers for a weather ask (a dict
-    with "town" or a list of such dicts), else None. The message comes last."""
+    with "town" or a list of such dicts), else None; `lean` a LEANS entry;
+    `overheard` when they said the bot's name without tagging it. The message
+    and the instructions about it come last."""
     system = (brief or SEED_BRIEF).strip() + "\n\n" + RULES
     if roster:
         system += "\n\nRoster (the only handles you may mention): " + ", ".join(roster)
-    system += _profiles_block(self_notes, group_notes, people)
+    system += _notes_block(group_notes, people)
     parts = ["Recent chat, oldest first:\n" + ("\n".join(recent) if recent else "(nothing earlier)")]
     if own_recent:
-        parts.append("Your last replies (do not reuse their phrasing):\n" +
+        parts.append("Your last replies (do not reuse their jokes, openings or shape):\n" +
                      "\n".join(f"- {r}" for r in own_recent))
     weather = [f for f in (facts if isinstance(facts, list) else [facts]) if f and f.get("town")]
     if weather:
-        parts.append("Weather numbers you may use (F):\n" + "\n".join(
+        parts.append("Weather numbers you may use (today, F):\n" + "\n".join(
             f"- {f['town']}: high {f.get('hi', '?')}, low {f.get('lo', '?')}, feels like {f.get('feels', '?')}, "
             f"{str(f.get('cond', '')).lower()}, rain {f.get('rain', '?')}%" for f in weather))
     if replied_to:
         parts.append(f"{asker} is replying to this message:\n{replied_to}")
-    parts.append(f"{asker} says: {message.strip() or '(just pinged you)'}\n\nReply to {asker}.")
+    parts.append(f"{asker} says: {message.strip() or '(just pinged you)'}")
+    if overheard:
+        parts.append(OVERHEARD)
+    parts.append((f"Lean for this one, unless the message needs a straight answer: {lean}.\n" if lean else "")
+                 + f"Reply to {asker}.")
     return system, "\n\n".join(parts)
 
 
-def build_morning_prompt(brief, roster, chat, weather, event, recent_lines, self_notes="", group_notes=""):
+def build_morning_prompt(brief, roster, chat, weather, event, recent_lines, group_notes=""):
     """(system, user) for the morning line. `chat` is 'handle: text' lines since
     the last morning post, oldest first; `weather` one line per town; `event`
     a short note on today's weather story or ''; `recent_lines` the last few
@@ -339,62 +425,51 @@ def build_morning_prompt(brief, roster, chat, weather, event, recent_lines, self
     system = (brief or SEED_BRIEF).strip() + "\n\n" + MORNING_RULES
     if roster:
         system += "\n\nRoster (the only handles you may mention): " + ", ".join(roster)
-    system += _profiles_block(self_notes, group_notes, ())
+    system += _notes_block(group_notes, ())
     chat_txt = "\n".join(chat) if chat else "(nobody said anything since your last post)"
     wx = "\n".join(f"- {w}" for w in weather) or "- (no forecast data this morning)"
     prev = "\n".join(f"- {l}" for l in recent_lines[-7:]) or "- (none yet)"
     user = (f"Chat since your last morning post, oldest first:\n{chat_txt}\n\n"
-            f"Today's weather:\n{wx}\n"
+            f"Today's weather (already on the card):\n{wx}\n"
             + (f"Today's weather story: {event}\n" if event else "")
-            + f"\nYour recent morning lines (do not repeat):\n{prev}\n\n"
+            + f"\nYour recent morning lines (do not repeat their subject or shape):\n{prev}\n\n"
             "Write today's line.")
     return system, user
 
 
-def build_person_prompt(brief, handle, notes, lines, asks):
+def build_person_prompt(handle, notes, lines, asks):
     """(system, user) to update one person's notes from today's messages.
-    `asks` are 'they asked -> you replied [reactions]' lines."""
-    system = (brief or SEED_BRIEF).strip() + "\n\n" + LEARN_RULES.format(words=250)
+    `asks` is what they said to the bot; its answers are left out on purpose."""
+    system = NOTES_BRIEF + "\n\n" + LEARN_RULES.format(words=250)
     user = (f"Your current notes on {handle}:\n{(notes or '').strip() or '(none yet)'}\n\n"
             f"What {handle} said today, oldest first:\n" + ("\n".join(lines) or "(nothing)") +
-            ("\n\nWhat they asked you today, your reply, and the reactions to it:\n" + "\n".join(asks)
-             if asks else "") + f"\n\nWrite the updated notes on {handle}.")
+            ("\n\nWhat they said to the bot today:\n" + "\n".join(asks) if asks else "") +
+            f"\n\nWrite the updated notes on {handle}.")
     return system, user
 
 
-def build_group_prompt(brief, roster, notes, lines):
+def build_group_prompt(roster, notes, lines):
     """(system, user) to update the group notes: lore, running bits, recurring
-    plans and arguments, what they ask you, from a day of chat."""
-    system = (brief or SEED_BRIEF).strip() + "\n\n" + LEARN_RULES.format(words=400)
+    plans and arguments, from a day of people's chat (no bot posts)."""
+    system = NOTES_BRIEF + "\n\n" + LEARN_RULES.format(words=400)
     if roster:
         system += "\n\nRoster handles: " + ", ".join(roster)
     user = (f"Your current notes on the group:\n{(notes or '').strip() or '(none yet)'}\n\n"
             "Today's chat, oldest first:\n" + ("\n".join(lines) or "(quiet day)") +
-            "\n\nWrite the updated group notes: lore, running bits, plans, what they ask you.")
+            "\n\nWrite the updated group notes: lore, running bits, plans and arguments.")
     return system, user
 
 
-def build_self_prompt(brief, notes, exchanges):
-    """(system, user) for WB's notes on itself: the voice it is growing into,
-    what landed (reactions), what flopped, how the group treats it."""
-    system = (brief or SEED_BRIEF).strip() + "\n\n" + LEARN_RULES.format(words=250)
-    user = (f"Your current notes about yourself:\n{(notes or '').strip() or '(none yet: you are brand new)'}\n\n"
-            "Today, what people said to you, your reply, and the reactions to it:\n" +
-            ("\n".join(exchanges) or "(nobody talked to you)") +
-            "\n\nWrite your updated notes about yourself: your voice and humor as this group "
-            "seems to like it, what landed, what fell flat, how they treat you. Second person.")
-    return system, user
-
-
-def build_lines_prompt(brief, self_notes, group_notes):
+def build_lines_prompt(brief):
     """(system, user) for the lines WB keeps ready for when it can't think:
     out of words for the day, and someone pinging too fast."""
-    system = (brief or SEED_BRIEF).strip() + _profiles_block(self_notes, group_notes, ())
-    user = ("Write short lines in your own current voice, one per line, no numbering:\n"
-            "LIMIT: 8 lines for when you are out of words for the day and won't answer until "
-            "tomorrow. Never say it plainly.\n"
+    system = (brief or SEED_BRIEF).strip()
+    user = ("Write short lines you could send, one per line, no numbering. A few words to one "
+            "sentence each, every one a different idea, no caps for emphasis, no emoji:\n"
+            "LIMIT: 8 lines for when you're done answering until tomorrow.\n"
             "PESTER: 6 lines for when someone pings you again within seconds.\n"
-            "Use {name} where the person's mention goes. Format:\nLIMIT:\n...\nPESTER:\n...")
+            "Put {name} where the person's mention goes; every line needs it once. "
+            "Format:\nLIMIT:\n...\nPESTER:\n...")
     return system, user
 
 
